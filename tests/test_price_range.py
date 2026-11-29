@@ -11,6 +11,7 @@ import json
 import math
 import statistics
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -25,6 +26,8 @@ import facts as F  # noqa: E402
 import fake_fmp  # noqa: E402
 import price_range as PR  # noqa: E402
 from test_facts import SAVED  # noqa: E402
+import factset as FS  # noqa: E402
+from test_factset import BASE, ISSUES, TODAY, write_tables  # noqa: E402
 
 PAGES = {}  # symbol -> (the fa-2.0 document, the daily closes) as ui/server.py gets them
 
@@ -225,6 +228,79 @@ class LeftOut(unittest.TestCase):
         i = doc["statements"]["period"].index(doc["periods"]["valuation_basis"])
         self.assertEqual(PR.basis_debt(doc), (doc["statements"]["net_debt"][i], 0.0))
         self.assertEqual(PR.basis_debt(dict(doc, periods={"valuation_basis": "FY1999"})), (None, 0.0))
+
+
+class SP500Levels(unittest.TestCase):
+    """The S&P 500 level at FactSet's forward P/Es on each calendar year's EPS estimate: the home view's FactSet
+    panel, made-up tables (the latest issue: forward P/E 20.0, 5-year average 19.0, 10-year average 18.0; the
+    tables' forward P/E from 19.5 to 20.4)."""
+
+    def view(self, issues=ISSUES, **kw):
+        with tempfile.TemporaryDirectory() as tmp:
+            return FS.collect(str(write_tables(tmp, issues)), today=TODAY, **kw)
+
+    def test_each_year_at_each_reference_pe(self):
+        v = self.view(price=5500.0)
+        lv = PR.sp500_levels(v)
+        self.assertEqual(lv["status"], "ok")
+        self.assertEqual(lv["level"], 5500.0)
+        self.assertAlmostEqual(lv["spread"], v["estimates"]["spread"])
+        self.assertEqual([(p["pe"], p["keys"]) for p in lv["pes"]],
+                         [(18.0, ["fwd_pe_10y"]), (19.0, ["fwd_pe_5y"]), (19.5, ["low"]), (20.0, ["fwd_pe"]),
+                          (20.4, ["high"])])
+        low, high = lv["pes"][2], lv["pes"][4]
+        self.assertEqual((low["low_date"], low["issues"], high["high_date"]), ("2025-10-03", 6, "2025-11-07"))
+        cy = v["estimates"]["cy"]
+        self.assertEqual([y["label"] for y in lv["years"]], ["CY 2025", "CY 2026"])
+        for y, r in zip(lv["years"], cy):
+            self.assertAlmostEqual(y["eps"], r["eps"])
+            self.assertAlmostEqual(y["pe_now"], r["pe_now"])
+            for p, level, vs in zip(lv["pes"], y["levels"], y["vs_now"]):
+                self.assertAlmostEqual(level, r["eps"] * p["pe"])
+                self.assertAlmostEqual(vs, level / 5500.0 - 1)
+            self.assertEqual((y["low"], y["high"]), (y["levels"][0], y["levels"][-1]))
+        # at the latest forward P/E the next year's level is FactSet's close grown by the part of the year left
+        self.assertGreater(lv["years"][1]["levels"][3], 5000.0)
+        json.dumps(lv)
+
+    def test_equal_pes_share_a_row(self):
+        rows = [dict(i) for i in ISSUES]
+        rows[-1].update(fwd_pe_5y="20.0", fwd_pe_10y="19.5")      # the 5-year average is the latest P/E
+        lv = PR.sp500_levels(self.view(rows, price=5500.0))
+        self.assertEqual([(p["pe"], p["keys"]) for p in lv["pes"]],
+                         [(19.5, ["fwd_pe_10y", "low"]), (20.0, ["fwd_pe", "fwd_pe_5y"]), (20.4, ["high"])])
+        self.assertEqual(lv["pes"][0]["low_date"], "2025-10-03")
+
+    def test_one_issue_has_no_range_of_issues(self):
+        lv = PR.sp500_levels(self.view(ISSUES[-1:], price=5500.0))
+        self.assertEqual([p["keys"] for p in lv["pes"]], [["fwd_pe_10y"], ["fwd_pe_5y"], ["fwd_pe"]])
+
+    def test_without_the_current_level(self):
+        lv = PR.sp500_levels(self.view(no_price=True))
+        self.assertIsNone(lv["level"])
+        self.assertTrue(all(x is None for y in lv["years"] for x in y["vs_now"]))
+        self.assertTrue(all(y["pe_now"] is None for y in lv["years"]))
+        self.assertEqual(len(lv["years"][0]["levels"]), 5)
+
+    def test_without_the_estimates(self):
+        rows = [dict(i) for i in ISSUES]
+        rows[-1]["cy_next_eps_growth"] = ""
+        self.assertEqual(PR.sp500_levels(self.view(rows, price=5500.0)), {"status": "no_years"})
+        rows[-1]["close"] = ""
+        self.assertEqual(PR.sp500_levels(self.view(rows, price=5500.0)), {"status": "no_estimates"})
+        self.assertIsNone(PR.sp500_levels({"status": "not_found"}))
+        self.assertIsNone(PR.sp500_levels(None))
+        rows = [dict(BASE, report_date="2025-11-14", fwd_pe_5y="", fwd_pe_10y="")]
+        self.assertEqual([p["keys"] for p in PR.sp500_levels(self.view(rows, price=5500.0))["pes"]], [["fwd_pe"]])
+
+    def test_the_report_never_prints_the_levels(self):
+        v = self.view(price=5500.0)
+        text = FS.render(v)
+        for y in PR.sp500_levels(v)["years"]:
+            for level in y["levels"]:                          # rounded, or with its decimals
+                for s in (f"{level:,.0f}", f"{int(level):,}."):
+                    self.assertNotIn(s, text)
+        self.assertNotIn("levels", v)                          # only ui/server.py adds them, for the page
 
 
 if __name__ == "__main__":

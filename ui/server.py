@@ -7,6 +7,10 @@ same report, plus the last year's daily prices for the page's price chart) and s
 with the price ranges of ui/price_range.py. The chart and the ranges are for the page only: they are not
 part of fa-2.0 or the report. Standard library only.
 
+The home view also shows the S&P 500 earnings & valuation panel from the FactSet Earnings Insight tables
+(/api/factset: scripts/factset.py, plus the S&P 500 level from FMP), with the S&P 500 level at FactSet's forward
+P/Es on each calendar year's EPS estimate (price_range.sp500_levels(); for the page only, like the price ranges).
+
 Usage:
   python ui/server.py              # then open http://127.0.0.1:8765
   python ui/server.py --port 9000
@@ -33,11 +37,11 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "scripts"))
 sys.path.insert(0, str(HERE))  # price_range.py, also when this file is imported from elsewhere
 
-ENV_NAMES = ("FMP_API_KEY", "FMP_MAX_PER_MIN", "FMP_CACHE_DIR")
+ENV_NAMES = ("FMP_API_KEY", "FMP_MAX_PER_MIN", "FMP_MAX_WORKERS", "FMP_TIMEOUT", "FMP_CACHE_DIR", "FACTSET_DIR")
 
 
 def load_user_env():
-    """Fill missing FMP_* variables from the Windows user/machine environment (setx)."""
+    """Fill missing FMP_* and FACTSET_DIR variables from the Windows user/machine environment (setx)."""
     if os.name != "nt":
         return
     import winreg
@@ -58,8 +62,9 @@ def load_user_env():
 load_user_env()
 
 import analyze as A  # noqa: E402
+import factset as FS  # noqa: E402
 import price_range as PR  # noqa: E402
-from fmp_client import FMPError, InvalidKey  # noqa: E402
+from fmp_client import FMPClient, FMPError, InvalidKey  # noqa: E402
 from symbols import normalize_symbol  # noqa: E402
 
 _lock = threading.Lock()  # FMPClient rate limiting and cache are per-process; run one analysis at a time
@@ -116,6 +121,29 @@ def run_analysis(q):
     return 200, {"result": doc, "report": report, **chart, "log": log.getvalue()}
 
 
+def run_factset(q):
+    """(HTTP status, payload) for /api/factset: {"factset": factset.collect()'s view of the FactSet Earnings Insight
+    tables (its "status" says when there are none) with "levels" (price_range.sp500_levels()) when it has an issue,
+    "log": what the run wrote to stderr}. Without an FMP key the view has FactSet's own close only (its level_note
+    says why)."""
+    log = io.StringIO()
+    with _lock, redirect_stderr(log):
+        client, note = None, None
+        try:
+            client = FMPClient(refresh=q.get("refresh") == "1")
+        except InvalidKey as e:
+            note = f"not fetched: {e}"
+        v = FS.collect(client=client)
+        if note and v.get("status") == "ok" and not v.get("level"):
+            v["level_note"] = note
+        if v.get("status") == "ok":
+            try:
+                v["levels"] = PR.sp500_levels(v)
+            except Exception:  # the panel shows everything else, and the log says why it has no levels
+                traceback.print_exc()
+    return 200, {"factset": v, "log": log.getvalue()}
+
+
 class Handler(BaseHTTPRequestHandler):
     def _send(self, code, body, ctype):
         data = body if isinstance(body, bytes) else body.encode("utf-8")
@@ -132,10 +160,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, (HERE / "index.html").read_bytes(), "text/html; charset=utf-8")
         elif url.path == "/i18n.js":
             self._send(200, (HERE / "i18n.js").read_bytes(), "text/javascript; charset=utf-8")
-        elif url.path == "/api/analyze":
+        elif url.path in ("/api/analyze", "/api/factset"):
             q = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
             try:
-                code, payload = run_analysis(q)
+                code, payload = (run_analysis if url.path == "/api/analyze" else run_factset)(q)
             except Exception as e:  # keep the server alive and show the error in the page
                 traceback.print_exc()
                 code, payload = 500, {"error": f"{type(e).__name__}: {e}"}

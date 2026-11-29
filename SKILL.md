@@ -72,6 +72,11 @@ tiles of key figures and the report's sections; standard library only). It also 
 saved with `setx` from the Windows user environment. The page alone also shows the share price chart
 (one more API call) and a price range by method (`ui/price_range.py`): they are for the user's own
 browsing, not part of the skill's output, so never compute or quote a price range in your answers.
+The home view also shows the S&P 500 earnings & valuation panel from the FactSet tables (see "S&P 500 earnings
+context" below; each page load makes up to 2 API calls for the S&P 500 level), folded once a ticker is analysed.
+That panel alone also turns the calendar-year EPS estimates into S&P 500 levels at FactSet's forward P/Es
+(`price_range.sp500_levels()`): like the share price ranges they are for the user's own browsing, so never
+compute or quote an S&P 500 level at a P/E (EPS x multiple) in your answers.
 A button in the top-right corner switches the page between Chinese (default) and English; the
 translation happens only in the browser, so numbers and `analyze.py` output are unchanged.
 This is for the user's own browsing; when you analyse a stock, still run `scripts/analyze.py`.
@@ -262,6 +267,8 @@ python scripts/macro.py              Treasury curve (now, 1M/3M/1Y ago, 10Y-2Y a
 python scripts/macro.py --sectors    add every sector's P/E vs its history and 1M/3M/YTD/1Y returns vs SPY
 python scripts/macro.py --events     add every high/medium-impact US event in the window
 ```
+Before its data notes the dashboard also prints the S&P 500 earnings section from the FactSet tables (see the next
+section).
 State the date of each figure. Year-over-year inflation readings come from the economic
 calendar's latest release rows (the index levels from economic-indicators give only month on
 month). Event times are UTC. Same rule as above: describe the backdrop, with its dates, and the
@@ -271,16 +278,52 @@ standard sensitivities of valuations or specific sectors to it; do not forecast 
 
 FactSet publishes a free weekly *Earnings Insight* report (usually on Fridays) with S&P 500
 blended earnings and revenue growth, beat rates, guidance, forward P/E vs its 5- and 10-year
-averages and sector growth. When the user asks about the overall market's
-earnings or valuation, or when a sector comparison would benefit from it, read the latest issue:
+averages and some sector figures. A weekly task in the user's Claude project (not part of this skill) copies each
+issue's key figures into two tables,
+`index_history.csv` (one row per issue) and `sector_history.csv` (issue x sector x metric). When the user asks
+about the overall market's earnings or valuation, or a sector comparison would benefit from it, read them:
+```
+python scripts/factset.py              latest issue vs the previous one, estimates at the current S&P 500 level,
+                                       the last 8 issues and the sectors FactSet's text named (2 API calls)
+python scripts/factset.py --weeks 12   more issues in the trend table
+python scripts/factset.py --no-price   no API call: FactSet's own close only
+python scripts/factset.py --json fs.json
+```
+`--price 7297.49 --price-date 2026-11-27` uses a level the user gives, `--dir D` reads another folder and
+`--refresh` skips the cache. `macro.py` prints the same section before its data notes (`--no-factset` leaves it
+out, `--factset-dir D` reads another folder), and the local page shows it on its home view.
+
+Where the tables are read from: `--dir`, else the `FACTSET_DIR` environment variable (either one is then the only
+folder tried), else whichever of `/mnt/project-files/factset` (the Claude project's shared folder, where the weekly
+task writes them) and `data/factset` in this skill's folder (a copy on the user's computer) has the newer issue. The
+script prints where it looked when it finds none. FactSet's data never goes into git: the repository is public, `data/` is in
+`.gitignore`, and FactSet's report is for personal use.
+
+How to present it:
+- Cite the issue ("FactSet Earnings Insight, 20 Nov 2026") and quote FactSet's figures as the tables give them.
+  Keep to the few numbers that matter for the question; do not reproduce the report.
+- FactSet's figures rest on an S&P 500 close from shortly before the issue: usually the trading day before,
+  sometimes earlier in the week. The script finds that day among FMP's closes and says when the table's close
+  matches none of them. The current level is FMP's quote, with its time.
+- The next-12-month and calendar-year EPS, the calendar-year P/Es (at FactSet's close and now) and every
+  "P/E now" are **estimates the script works out** from FactSet's close, forward P/E and growth rates (method in
+  `references/metrics.md` section 9); only the forward 12-month P/E at FactSet's close is FactSet's own. Say so
+  each time you quote an estimate, with its basis, and never turn them, or any multiple, into an index level
+  (only the local page shows such levels, for the user's own browsing).
+- The tables also hold FactSet's bottom-up target and the buy/hold/sell split; the script leaves them out, as v2.0
+  shows no price targets or ratings, so do not quote them.
+- The sector rows are only the sectors FactSet's text named that week (a missing sector is not zero), under
+  FactSet's GICS names, which differ from FMP's (Information Technology is FMP's Technology).
+- Early in an earnings season the beat rates rest on few companies; the script says so. Mention its notice when
+  the latest issue is more than 8 days old.
+- These are market-level figures from another source: keep them apart from the script's company numbers.
+
+If no tables are found, read the latest issue instead:
 ```
 https://advantage.factset.com/hubfs/Website/Resources%20Section/Research%20Desk/Earnings%20Insight/EarningsInsight_MMDDYY.pdf
 ```
 Try the most recent Friday's date first (for example `EarningsInsight_100926.pdf` for Friday 9 Oct 2026),
-then the day before, then the previous week. Quote figures as written and cite the report date
-("FactSet Earnings Insight, 9 Oct 2026"). Keep it to the few numbers that matter for the
-question; do not reproduce the report. These are market-level figures and a different source
-from FMP, so keep them separate from the script's company numbers.
+then the day before, then the previous week, and follow the same rules.
 
 ## Combining with technical analysis
 

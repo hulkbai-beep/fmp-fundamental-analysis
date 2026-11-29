@@ -17,6 +17,10 @@ One row per method and horizon (the past 52 weeks, now, the end of the fiscal ye
 A measure the document marks as not meaningful for the company (company.not_meaningful) gives no row, and neither
 does a method whose prices are not all positive.
 
+sp500_levels() does the same for the S&P 500 on the home view's FactSet panel: each calendar year's EPS estimate
+(scripts/factset.py) times FactSet's forward 12-month P/Es (the latest, its 5- and 10-year averages, and the lowest
+and highest of the tables' issues). factset.py's report never prints these levels.
+
 Standard library only: the decision engine loads this file from the installed skill.
 """
 from __future__ import annotations
@@ -185,3 +189,56 @@ def build(doc, closes):
 
 def _horizon(pt):
     return {"at": pt["at"], "fy": pt["fy"], "date": pt["date"]}
+
+
+# the reference P/Es of sp500_levels(), in this order when two are equal: FactSet's figures of the latest issue,
+# then the lowest and highest forward P/E of the tables' issues
+LEVEL_PES = ("fwd_pe", "fwd_pe_10y", "fwd_pe_5y", "low", "high")
+
+
+def sp500_levels(view):
+    """The S&P 500 level at FactSet's forward P/Es on each calendar year's EPS estimate, for the home view's FactSet
+    panel. view: scripts/factset.py's build() view with status "ok". None for any other view; else
+    {"status": "ok", "level": the current S&P 500 level or None, "spread": how far the EPS estimates may be off
+        (the one-decimal rounding of FactSet's P/E and growth, and a weighting by whole months),
+     "pes": the reference P/Es, lowest first: {"pe", "keys": what each is (LEVEL_PES; two equal at one decimal
+        share a row), "low_date" / "high_date": the issue of the tables' lowest / highest, "issues": how many
+        issues that range covers},
+     "years": per calendar year {"label", "eps", "pe_now": the P/E at the current level or None,
+        "levels": EPS x each P/E of "pes", "vs_now": each level against the current one (None without one),
+        "low", "high"}}
+    or {"status": "no_estimates" | "no_years"} when factset.estimates() has none, or no calendar-year rows (its
+    cy_status says why)."""
+    if not view or view.get("status") != "ok":
+        return None
+    est = view.get("estimates") or {}
+    if est.get("status") != "ok":
+        return {"status": "no_estimates"}
+    years = [r for r in est.get("cy") or [] if _num(r.get("eps")) and r["eps"] > 0]
+    if est.get("cy_status") != "ok" or not years:
+        return {"status": "no_years"}
+    latest = view.get("latest") or {}
+    rng = ((view.get("range") or {}).get("fwd_pe")) or {}
+    found = [(k, _num(latest.get(k)), {}) for k in ("fwd_pe", "fwd_pe_10y", "fwd_pe_5y")]
+    if (rng.get("issues") or 0) > 1:
+        found += [("low", _num(rng.get("low")), {"low_date": rng.get("low_date"), "issues": rng["issues"]}),
+                  ("high", _num(rng.get("high")), {"high_date": rng.get("high_date"), "issues": rng["issues"]})]
+    pes = []
+    for key, pe, extra in found:
+        if not pe or pe <= 0:
+            continue
+        same = next((p for p in pes if round(p["pe"], 1) == round(pe, 1)), None)
+        if same:
+            same["keys"].append(key)
+            same.update(extra)
+        else:
+            pes.append({"pe": pe, "keys": [key], **extra})
+    pes.sort(key=lambda p: p["pe"])   # stable: equal values keep the order of LEVEL_PES
+    level = _num((view.get("level") or {}).get("value"))
+    out_years = []
+    for r in years:
+        levels = [r["eps"] * p["pe"] for p in pes]
+        out_years.append({"label": r.get("label"), "eps": r["eps"], "pe_now": _num(r.get("pe_now")),
+                          "levels": levels, "vs_now": [x / level - 1 if level else None for x in levels],
+                          "low": min(levels), "high": max(levels)})
+    return {"status": "ok", "level": level, "spread": _num(est.get("spread")), "pes": pes, "years": out_years}

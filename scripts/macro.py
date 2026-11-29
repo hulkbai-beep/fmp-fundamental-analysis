@@ -11,6 +11,8 @@ macro dashboard:
                                    latest key US releases and the next ones on the calendar
   python macro.py --sectors        add every sector's P/E (vs up to 5 years of history) and returns
   python macro.py --events         add every US high/medium-impact calendar event in the window
+  python macro.py --no-factset     leave out the S&P 500 earnings & valuation section (FactSet Earnings Insight)
+  python macro.py --factset-dir D  read the FactSet tables from folder D (see factset.py)
   python macro.py --json out.json  also write the numbers to a JSON file
   python macro.py --refresh        ignore the local cache
 
@@ -22,6 +24,9 @@ Notes on the data (what the FMP stable endpoints return, checked against live re
   year-over-year readings come from the economic calendar (actual / estimate / previous).
 - Sector and industry P/E and performance are FMP aggregates of companies listed on one exchange
   (NASDAQ by default); performance is the equal-weighted average daily change of those companies.
+- The S&P 500 earnings & valuation section (before the data notes) comes from the FactSet Earnings Insight tables
+  (factset.py: no request to FactSet) and the S&P 500 level from FMP (2 calls); when no tables are found it is a
+  heading and one line that says where it looked.
 - Units: yields, the risk premium, the Fed funds rate and the unemployment rate are fractions
   (0.0519 = 5.19%); the CPI index is an index level; calendar values carry FMP's own unit.
 """
@@ -40,6 +45,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import factset as FS  # noqa: E402
 from fmp_client import FMPClient, FMPError, InvalidKey  # noqa: E402
 
 EXCHANGES = {"NASDAQ", "NYSE", "AMEX"}
@@ -613,8 +619,11 @@ def render_board(b):
 
 
 # ============================================================ CLI
-def build_dashboard(client, today, now, sectors=False):
+def build_dashboard(client, today, now, sectors=False, factset=True, factset_dir=None):
     reqs = dict(rates_requests(client, today, history=True), **macro_requests(client, today))
+    fs = FS.prepare(factset_dir, option="--factset-dir") if factset else None
+    if fs and fs[1]:  # tables found: the S&P 500 level for the estimates (2 calls)
+        reqs.update(FS.level_requests(client, fs[1]["issues"][-1]["report_date"], today))
     names = list(DEFAULT_SECTORS)
     if sectors:
         snap = rows_of(client.try_get("sector-performance-snapshot",
@@ -630,6 +639,8 @@ def build_dashboard(client, today, now, sectors=False):
     }
     if sectors:
         m["sector_board"] = sector_board(res, names, today)
+    if fs:
+        m["factset"] = fs[2] or FS.finish(fs[0], fs[1], res, today, client=client)
     return m
 
 
@@ -639,13 +650,17 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Rates & macro dashboard from FMP")
     ap.add_argument("--sectors", action="store_true", help="add the all-sectors P/E and returns board")
     ap.add_argument("--events", action="store_true", help="list every US high/medium-impact event in the window")
+    ap.add_argument("--no-factset", action="store_true",
+                    help="leave out the S&P 500 earnings & valuation section (FactSet Earnings Insight tables)")
+    ap.add_argument("--factset-dir", default=None, help="folder holding the FactSet tables (default: see factset.py)")
     ap.add_argument("--json", default=None)
     ap.add_argument("--refresh", action="store_true")
     args = ap.parse_args(sys.argv[1:] if argv is None else argv)
     try:
         client = FMPClient(refresh=args.refresh)
         now = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
-        m = build_dashboard(client, now.date(), now, sectors=args.sectors)
+        m = build_dashboard(client, now.date(), now, sectors=args.sectors, factset=not args.no_factset,
+                            factset_dir=args.factset_dir)
     except InvalidKey as e:
         print(f"API key problem: {e}", file=sys.stderr)
         return 2
@@ -667,6 +682,8 @@ def main(argv=None):
                     [[e["date"], e["event"], e["impact"], _num(e["actual"], e["unit"]),
                       _num(e["estimate"], e["unit"]), _num(e["previous"], e["unit"])] for e in evs])
               if evs else "None.")
+    if m.get("factset"):
+        print("\n" + FS.render(m["factset"], depth=3))
     print("\n### Data notes")
     print(f"- Data route: {client.describe()['route']}.")
     print(f"- API calls: {client.stats['network_calls']} network, {client.stats['cache_hits']} from cache.")

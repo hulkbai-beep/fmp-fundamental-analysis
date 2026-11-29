@@ -16,6 +16,7 @@
 - DCF 和反向 DCF：折现率默认跟 10 年期国债挂钩（CAPM），含折现率 × 增速敏感性表
 - 分析师一致预期：EPS、营收、EBITDA 预期，原样列出
 - 利率和宏观背景（可选）：国债收益率曲线、联邦基金利率、CPI / PPI / PCE / 非农 / 美联储议息的最新公布值、未来三周日程，以及公司、所在行业和板块与标普 500 近 1 月 / 3 月 / 年初至今 / 1 年的涨跌对比
+- 标普 500 盈利与估值（FactSet Earnings Insight 周报）：前瞻 P/E 和它的 5 年、10 年均值，盈利增速、超预期比例和业绩指引，与上一期的对比，以及正文提到的板块；按标普 500 现价推算的各年度 P/E 都标明是估算（`scripts/factset.py`，宏观仪表盘和网页首页也显示）
 - 给其他工具用的唯一输出：fa-2.0 文档（`--json` / `--facts`），每个字段的含义见 `contracts/fa-2.0.schema.json`
 
 所有计算都由脚本完成，Claude 负责把结果讲清楚。本 skill 不判断买还是卖，报告和 fa-2.0 也不给打分、目标价和价格区间：决定由你做，或者交给决策引擎（[investment-final-plan](https://github.com/hulkbai-beep/investment-final-plan)，它用 fa-2.0 自己计算基本面打分）。本地网页另外画出股价走势和各方法的股价区间，只在网页上显示（见「用法 3」）。
@@ -48,6 +49,7 @@ fmp-fundamental-analysis/
 │   ├── facts.py        # fa-2.0 文档：报表、比率、估值倍数和标准模型；转换 v1.x 保存的结果
 │   ├── facts_report.py # 报告：把一份 fa-2.0 文档写成 markdown（网页和决策引擎也用它）
 │   ├── symbols.py      # 股票代码规范化：BRK.B → BRK-B，拒绝外国交易所代码
+│   ├── factset.py      # FactSet Earnings Insight 周度表：标普 500 盈利与估值、和上一期对比、按现价推算的 P/E
 │   └── macro.py        # 利率、宏观和板块数据：独立的宏观仪表盘，也供 analyze.py 调用
 ├── contracts/
 │   └── fa-2.0.schema.json  # fa-2.0 每个字段的定义（JSON Schema）
@@ -65,6 +67,7 @@ fmp-fundamental-analysis/
     ├── test_page.py    # 网页的静态测试：决策引擎依赖的部分、每个标签都有中英文、已删除的部分不再出现
     ├── test_price_range.py  # 网页股价区间的测试：和 v1.x 显示的区间一致、不为正的价格不显示
     ├── test_symbols.py # 股票代码规范化的测试
+    ├── test_factset.py # FactSet 周度表的测试（用虚构的表）：读表、推算、对比上一期、找不到表时的说明
     └── data/           # 旧版本保存的结果和报告表格，测试用
 ```
 
@@ -103,6 +106,15 @@ macOS / Linux：把 `export FMP_API_KEY="你的key"` 加到 `~/.zshrc` 或 `~/.b
 | `FMP_MAX_WORKERS` | `6` | 同时并发几个请求。经常报 429 或连接出错时调小；设为 `1` 就是逐个请求 |
 | `FMP_TIMEOUT` | `30` | 每个请求最多等几秒。网络慢、经常超时可以调到 `60` |
 | `FMP_CACHE_DIR` | `~/.cache/fmp-fundamentals` | 缓存目录 |
+| `FACTSET_DIR` | 不设置 | FactSet 两张周度表所在的文件夹（见下面的说明） |
+
+**FactSet 周度表：** `scripts/factset.py`、宏观仪表盘和网页首页读 FactSet Earnings Insight 的两张周度表 `index_history.csv` 和 `sector_history.csv`。这两张表不在本仓库里：由你自己在 Claude 项目里设的每周定时任务从 Earnings Insight 的 PDF 提取，这个任务不属于本仓库。`index_history.csv` 的列名见 `tests/test_factset.py` 的 `HEADER`；`sector_history.csv` 每行是一期 × 一个板块 × 一个指标，列为 `report_date, quarter, sector, metric, value, extraction`，`metric` 只认 `eps_growth`（该季度 EPS 增长，%）和 `fwd_pe`。设了 `FACTSET_DIR` 时只读那个文件夹；没设时，在 Claude 项目的共享文件夹 `/mnt/project-files/factset` 和本目录的 `data/factset` 中，读最新一期较新的那份。每周任务会把两张表拷到代码目录的 `data\factset`；Claude 读的是 `~/.claude/skills` 里的副本，只在你同步代码时才更新，所以 Windows 上建议让它直接读代码目录里的表：
+
+```powershell
+setx FACTSET_DIR "C:\Users\<用户名>\Documents\claude\fmp-fundamental-analysis\data\factset"
+```
+
+`data/` 已写进 `.gitignore`：FactSet 的数据只留在你自己的电脑上，不进公开仓库。
 
 ### 3. 检查连接
 
@@ -201,6 +213,7 @@ rsync -a --exclude .git ~/Documents/claude/fmp-fundamental-analysis/ ~/.claude/s
 - 「COST 的护城河怎么样？现金流质量好吗？」
 - 「现在利率和通胀是什么情况？对 NVDA 这种成长股有什么影响？」
 - 「最近哪些板块强？科技板块现在估值贵吗？」
+- 「标普 500 的前瞻 P/E 比历史均值高多少？这一季盈利增长多少？」
 
 Claude 会运行 `analyze.py`，然后按 SKILL.md 把事实讲清楚：事实摘要、业务概况、增长、盈利能力、资产负债和现金流、估值事实（倍数与自身历史和行业板块的对比、前瞻倍数、DCF 和反向 DCF）、质量评分、数据的局限和数据说明。它不说该买还是该卖：问「贵不贵」时，它列出这些事实，决定留给你。
 
@@ -270,6 +283,17 @@ python scripts/macro.py --events     # 列出窗口内所有中高影响的美�
 
 时间都是 UTC。各板块和行业的 P/E、涨跌幅是 FMP 按交易所（默认纳斯达克）汇总的数据，涨跌幅是成分公司每日涨跌的等权平均：适合看方向和相对位置，不等同于标普 500 的板块指数。
 
+标普 500 的盈利和估值（读 FactSet Earnings Insight 的周度表，见「其他可选环境变量」）：
+
+```bash
+python scripts/factset.py              # 最新一期对比上一期、按标普 500 现价推算的 P/E、最近 8 期走势、正文提到的板块
+python scripts/factset.py --weeks 12   # 走势表多看几期
+python scripts/factset.py --no-price   # 不调用 API，只用 FactSet 自己的收盘价
+python scripts/factset.py --json fs.json  # 另存一份 JSON
+```
+
+取标普 500 现价要调用 2 次 API（`^GSPC` 的报价和日线，日线用来核对 FactSet 用的是哪天的收盘价）。`--price 7297.49 --price-date 2026-11-27` 用你给的点位，`--dir D` 读别的文件夹，`--refresh` 忽略缓存。未来 12 个月和各年度的 EPS、各年度的 P/E（按 FactSet 收盘价和按现价）以及所有「按现价的 P/E」都是脚本推算的估算值，FactSet 没有公布这些数字，输出里都有标明，算法见 `references/metrics.md` 第 9 节；只有按 FactSet 收盘价的前瞻 12 个月 P/E 是 FactSet 自己的数字。FactSet 表里还有自下而上的目标价和买入 / 持有 / 卖出占比，这里不给（v2.0 不给目标价和评级）。`macro.py` 的仪表盘在数据说明前面也有这一节：加 `--no-factset` 不显示，`--factset-dir D` 读别的文件夹。
+
 给其他工具用的 fa-2.0 文档：
 
 ```bash
@@ -297,7 +321,8 @@ python ui/server.py
 
 Mac 上用 `python3 ui/server.py`，要在已经设置好 `~/.zshrc` 的终端里启动。然后在浏览器打开 **http://127.0.0.1:8765**，按 Ctrl+C 停止。端口被占用时可以换一个：`python ui/server.py --port 9000`。代码更新后要按 Ctrl+C 停掉再重新启动，网页才会用上新代码。
 
-- **启动时自动读取 `setx` 保存的 `FMP_*` 变量：** 即使终端是在 `setx` 之前打开的也能读到。
+- **启动时自动读取 `setx` 保存的 `FMP_*` 变量和 `FACTSET_DIR`：** 即使终端是在 `setx` 之前打开的也能读到。
+- **首页的标普 500 面板：** 还没输入股票代码时，首页显示「标普 500 盈利与估值（FactSet Earnings Insight）」：前瞻 P/E 和 5 年、10 年均值，按现价推算的前瞻 P/E 和两个日历年度的 P/E（标明估算），季度盈利增速、超预期比例和指引，前瞻 P/E 走势图，按 FactSet 的前瞻 P/E 推算的标普 500 点位，和上一期的对比，正文提到的板块，以及最近几期的走势。点位一节用两个日历年度的 EPS 估算值，分别乘 FactSet 的几个前瞻 P/E（最新一期、5 年和 10 年均值、表中各期的最低和最高），也可以自己填一个 P/E；每个点位都标明是估算，是乘法结果，不是预测，和个股的价格区间一样只在网页上显示，`factset.py` 的报告里没有（算法见 `references/metrics.md` 第 9 节）。分析股票时面板会收起，点标题可以再展开。找不到表时，面板会列出找过的位置。
 - **页面上可以设置：** 股票代码、对比公司、折现率 %（留空 = 跟国债挂钩自动计算）、1-5 年增速 %、永续增速 %、起始 FCF（最新或 3 年平均）、宏观背景、忽略缓存。
 - **页面显示的内容：** 和报告相同的事实，来自同一份 fa-2.0 文档：顶部是公司、股价、当天涨跌和市值，然后是关键数字的小卡片，再是报告的各节。如果显示的是以前经第三方代理取得的数据，顶部会有提示，标明数据来源。
 - **只在网页上显示的内容：** 近一年的股价走势图（日 K 线和成交量，图太窄时换成周 K 线；可选 3 个月、6 个月、年初至今、1 年，鼠标移上去看当天的开、高、低、收），以及「股价区间」页签和顶部的「前瞻 P/E 区间」小卡片。股价区间按方法列出：前瞻 P/E 和前瞻 EV/EBITDA（3 年分布的 25 分位、中位数、75 分位乘以现在和各财年末的未来 12 个月预期）、DCF、过去 52 周的最低和最高收盘价、按过去一年波动率算到各财年末的区间。它们由 `ui/price_range.py` 根据 fa-2.0 和日线算出，都不是预测，也不写进 fa-2.0 和报告；对这类公司没有意义的指标和不为正的价格不显示。
@@ -305,7 +330,7 @@ Mac 上用 `python3 ui/server.py`，要在已经设置好 `~/.zshrc` 的终端�
 - **链接可以直接打开：** 例如 `http://127.0.0.1:8765/?symbol=NVDA` 会自动分析 NVDA。
 - **只能在本机访问：** 网页只监听 127.0.0.1，局域网里的其他设备打不开。
 
-网页运行的是和 `analyze.py` 相同的分析（同一份 fa-2.0 文档和报告），两者也共用同一个缓存。为了画 K 线，网页另外多调用 1 次 API（近一年的日线开、高、低、收）；取不到时只画收盘价。
+网页运行的是和 `analyze.py` 相同的分析（同一份 fa-2.0 文档和报告），两者也共用同一个缓存。为了画 K 线，网页另外多调用 1 次 API（近一年的日线开、高、低、收）；取不到时只画收盘价。每次打开网页（包括 `?symbol=` 链接）还会为了取标普 500 现价最多再调用 2 次 API（和 `factset.py` 一样）。
 
 ---
 
@@ -336,6 +361,7 @@ python scripts/fmp_client.py clear-cache
 | Mac 上提示 `command not found: python` | Mac 上用 `python3` |
 | Mac 上的 Claude 提示 `FMP_API_KEY is not set`，但终端里设置好了 | Claude 桌面 App 没读到 `~/.zshrc`。在 `~/.claude/settings.json` 的 `env` 里也写一份（见第 4 步 ⑥），然后用 ⌘ + Q 退出 App 再打开 |
 | Mac 上连 FMP 官方服务器报 `CERTIFICATE_VERIFY_FAILED` | 从 python.org 下载安装的 Python 默认不带证书。打开「应用程序 → Python 3.x」，双击 `Install Certificates.command` 运行一次 |
+| 网页首页显示「没有找到 FactSet 数据表」，或 `factset.py` 打印 `No FactSet tables found` | 两张表不在脚本查找的位置。设了 `FACTSET_DIR` 时只找那个文件夹：改成放表的文件夹，或者删掉它；没设时，把表拷进运行脚本或网页的那份目录的 `data/factset`（见「其他可选环境变量」）。改了环境变量要重开终端、重启网页 |
 | 网页打不开 / 端口被占用 | 确认 `server.py` 还在运行，或换个端口：`--port 9000` |
 | 金融或 REIT 公司的某些指标显示 n/a 或没有意义 | 这是正常的：银行、保险不适用毛利率、EV 倍数和 DCF。报告里的「Company type」说明会列出不适用的指标 |
 | DCF 折现率显示 `fixed default` | 国债或股权风险溢价接口没拿到数据，这次用了固定 9%。运行 `fmp_client.py check` 看是哪个接口有问题 |

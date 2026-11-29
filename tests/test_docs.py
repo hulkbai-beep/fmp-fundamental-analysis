@@ -33,6 +33,7 @@ sys.path.insert(0, str(ROOT / "ui"))
 
 import analyze as A  # noqa: E402
 import facts as F  # noqa: E402
+import factset as FS  # noqa: E402
 import fake_fmp  # noqa: E402
 import fmp_client  # noqa: E402
 import macro as M  # noqa: E402
@@ -71,6 +72,7 @@ def script_options():
         "analyze.py": set(HELP_OPTION.findall(help_text(lambda: A.parse_args(["--help"])))),
         "facts.py": set(HELP_OPTION.findall(help_text(lambda: F.main(["--help"])))),
         "macro.py": set(HELP_OPTION.findall(help_text(lambda: M.main(["--help"])))),
+        "factset.py": set(HELP_OPTION.findall(help_text(lambda: FS.main(["--help"])))),
         "server.py": set(HELP_OPTION.findall(server_help)),
         "fmp_client.py": set(OPTION.findall(fmp_client.__doc__)),
     }
