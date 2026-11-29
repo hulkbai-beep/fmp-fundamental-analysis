@@ -263,6 +263,31 @@ PCE (headline and core), payrolls, GDP and Fed rate decisions. When PPI runs abo
 faster than consumer prices; the gross-margin trend shows whether a company passed them on.
 `economic-indicators` CPI is the index level (1982-84 = 100), so it only gives month-on-month.
 
+**S&P 500 earnings and valuation** (FactSet Earnings Insight tables, `scripts/factset.py`):
+- FactSet's figures as published: blended (mid-season: actuals plus estimates) or estimated EPS and revenue growth
+  of the headline quarter, net margin, next quarter's and both calendar years' EPS growth, forward 12-month P/E
+  with its 5- and 10-year averages, trailing 12-month P/E, the share of reported companies beating EPS and revenue
+  estimates, and the count of negative and positive EPS guidance. Each issue uses an S&P 500 close from shortly
+  before it: usually the trading day before, sometimes earlier in the week. The script finds that day among FMP's
+  daily closes of `^GSPC` in the 7 days up to the issue (the closes agree to the cent), and says when none matches.
+- Change = this issue minus the previous one, in points for percentages and P/E; the close's change is in %.
+- Estimates worked out by the script (not FactSet's):
+  - Next-12-month EPS = FactSet's close / forward 12-month P/E.
+  - The next 12 months from FactSet's close date d are a time-weighted blend of the current calendar year (CY1)
+    and the next (CY2): weight w = days left in CY1 after d / days in CY1. With g = CY2 EPS growth,
+    EPS(CY1) = NTM EPS / (w + (1 - w) x (1 + g)) and EPS(CY2) = EPS(CY1) x (1 + g).
+  - P/E at FactSet's close and P/E now = the close, or the current level, / each EPS. P/E now assumes the
+    estimates have not moved since d.
+  - FactSet rounds the P/E and growth to one decimal; the script reports how far that rounding, and a weighting by
+    whole months instead of days, move the calendar-year EPS (about 1%). It gives no calendar-year estimate when
+    the issue lacks next year's growth or when d falls in a year other than the issue's first calendar year (an
+    early-January issue still giving growth for the year just ended); the next-12-month figures need only the close
+    and the forward P/E.
+  - When FMP's closes cover the week before the issue and none equals FactSet's close, the script says so: the
+    table's close is then probably an extraction slip, and every estimate rests on it.
+- Sector figures are only those the issue's text names (the highest and lowest growth and P/E, or big revisions),
+  so the sector list changes from week to week.
+
 ## 10. Company types (measures that do not apply)
 
 `analyze.py` sorts each company by its FMP sector and industry (`company.kind` in fa-2.0). For a type other than

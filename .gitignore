@@ -4,3 +4,5 @@ __pycache__/
 .env
 !contracts/*.json
 !tests/data/*.json
+# a local copy of the FactSet tables (scripts/factset.py): FactSet data stays out of the repository
+/data/

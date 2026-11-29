@@ -157,7 +157,14 @@ class Engine(unittest.TestCase):
         self.assertEqual(PAGE.count(MARKER), 1)
         self.assertEqual(PAGE.count('<form id="f">'), 1)
         self.assertEqual(PAGE.count('fetch("/api/analyze?" + q)'), 1)
-        self.assertEqual(len(re.findall(r"\bfetch\(", PAGE)), 1)      # the one request the engine answers
+        # /api/analyze is the one request the engine answers; the only other one, the home view's S&P 500 panel
+        # (/api/factset), clears the panel when it fails, so the engine's page simply has no panel
+        self.assertEqual(len(re.findall(r"\bfetch\(", PAGE)), 2)
+        self.assertEqual(PAGE.count('fetch("/api/factset"'), 1)
+        load = re.search(r"async function loadMarket\(refresh\) \{.*?\n\}", SCRIPT, re.S).group(0)
+        self.assertIn("if (!res.ok) throw", load)
+        self.assertRegex(load, r"catch \(e\) \{\s*if \(!refresh\) lastMarket = null;")
+        self.assertIn('if (!v) { el.innerHTML = ""; return; }', SCRIPT)
         self.assertIn('<button type="button" class="lang" id="lang"></button>', PAGE)
         self.assertIn('$("#lang").onclick', SCRIPT)
         # the engine opens the page with ?symbol=TICKER, which submits the form

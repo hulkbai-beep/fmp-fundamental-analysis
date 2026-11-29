@@ -16,6 +16,7 @@ What it covers:
 - DCF and reverse DCF: the discount rate is tied to the 10-year Treasury yield by default (CAPM), with a discount rate × growth sensitivity table
 - Analyst consensus: EPS, revenue and EBITDA estimates as published
 - Rates and macro backdrop (optional): Treasury yield curve, Fed funds rate, the latest readings of CPI / PPI / PCE / payrolls / Fed decisions, the next three weeks' schedule, and the 1-month / 3-month / year-to-date / 1-year returns of the company, its industry and sector against the S&P 500
+- S&P 500 earnings and valuation (FactSet Earnings Insight, weekly): forward P/E against its 5- and 10-year averages, earnings growth, beat rates and guidance, the change from the previous issue, and the sectors the issue's text names; every calendar-year P/E at the current S&P 500 level is labelled as an estimate (`scripts/factset.py`, also in the macro dashboard and on the web page's home view)
 - One output for other tools: the fa-2.0 document (`--json` / `--facts`), every field described in `contracts/fa-2.0.schema.json`
 
 All calculations are done by the scripts; Claude presents the results. The skill does not say whether to buy or sell, and neither the report nor fa-2.0 gives a score, price target or price range: the decision is yours, or the decision engine's ([investment-final-plan](https://github.com/hulkbai-beep/investment-final-plan), which computes its own fundamental score from fa-2.0). The local web page also draws the share price and the price range each method gives, on the page only (see Option 3).
@@ -48,6 +49,7 @@ fmp-fundamental-analysis/
 │   ├── facts.py        # The fa-2.0 document: statements, ratios, multiples and standard models; converts results saved by v1.x
 │   ├── facts_report.py # The report: one fa-2.0 document as markdown (also used by the web page and the decision engine)
 │   ├── symbols.py      # Ticker normalisation: BRK.B -> BRK-B, foreign listings refused
+│   ├── factset.py      # FactSet Earnings Insight weekly tables: S&P 500 earnings and valuation, the change from the previous issue, P/E estimated at the current level
 │   └── macro.py        # Rates, macro and sector data: a standalone macro dashboard, also used by analyze.py
 ├── contracts/
 │   └── fa-2.0.schema.json  # Every field of fa-2.0 (JSON Schema)
@@ -65,6 +67,7 @@ fmp-fundamental-analysis/
     ├── test_page.py    # Static tests of the web page: what the decision engine relies on, its labels, no removed parts
     ├── test_price_range.py  # Tests of the page's price range: the ranges v1.x showed, no price that is not positive
     ├── test_symbols.py # Tests of the ticker normalisation
+    ├── test_factset.py # Tests of the FactSet tables (made-up tables): reading, estimates, the previous issue, the note when none are found
     └── data/           # Results and report tables saved by earlier versions, for the tests
 ```
 
@@ -103,6 +106,15 @@ The scripts connect only to FMP's official API at `https://financialmodelingprep
 | `FMP_MAX_WORKERS` | `6` | How many requests run at once. Lower it when FMP often returns 429 or connections fail; `1` sends them one at a time |
 | `FMP_TIMEOUT` | `30` | Seconds to wait for each request. Raise to `60` if the network is slow and requests often time out |
 | `FMP_CACHE_DIR` | `~/.cache/fmp-fundamentals` | Cache folder |
+| `FACTSET_DIR` | not set | The folder holding the two FactSet weekly tables (see below) |
+
+**FactSet weekly tables:** `scripts/factset.py`, the macro dashboard and the web page's home view read the two weekly tables of FactSet Earnings Insight, `index_history.csv` and `sector_history.csv`. The tables are not in this repository: a weekly scheduled task you set up yourself in your Claude project extracts them from the Earnings Insight PDF, and that task is not part of this repository. The columns of `index_history.csv` are the `HEADER` of `tests/test_factset.py`; `sector_history.csv` has one row per issue × sector × metric, with the columns `report_date, quarter, sector, metric, value, extraction`, and `metric` is `eps_growth` (the quarter's EPS growth, in %) or `fwd_pe`. With `FACTSET_DIR` set, that folder is the only one read; without it they read whichever of the Claude project's shared folder `/mnt/project-files/factset` and this folder's `data/factset` has the newer latest issue. The weekly task copies both tables into `data\factset` of the code folder; Claude reads the copy in `~/.claude/skills`, which changes only when you sync the code, so on Windows point it at the code folder's tables:
+
+```powershell
+setx FACTSET_DIR "C:\Users\<username>\Documents\claude\fmp-fundamental-analysis\data\factset"
+```
+
+`data/` is in `.gitignore`: FactSet's data stays on your own computer and out of the public repository.
 
 ### 3. Check the connection
 
@@ -201,6 +213,7 @@ Once the skill is installed, ask Claude in Chinese or English; there is no need 
 - "How strong is COST's moat? Is its cash flow quality good?"
 - "What are rates and inflation doing right now, and what does that mean for a growth stock like NVDA?"
 - "Which sectors have been strong lately? Is tech expensive right now?"
+- "How far is the S&P 500's forward P/E above its averages? How fast are earnings growing this quarter?"
 
 Claude runs `analyze.py` and presents the facts following SKILL.md: a summary of the facts, the business, growth, profitability, balance sheet and cash flow, the valuation facts (multiples against their history and the group, forward multiples, DCF and reverse DCF), quality scores, limits of the data and data notes. It does not say whether to buy or sell: asked "is it expensive?", it shows these facts and leaves the decision to you.
 
@@ -270,6 +283,17 @@ python scripts/macro.py --events     # Lists every medium- and high-impact US ec
 
 All times are UTC. Sector and industry P/E and returns are FMP's aggregates of one exchange's listed companies (NASDAQ by default), and the returns are equal-weighted averages of daily changes: good for direction and relative position, not the same as S&P 500 sector indexes.
 
+S&P 500 earnings and valuation (from the FactSet Earnings Insight weekly tables; see "Other optional environment variables"):
+
+```bash
+python scripts/factset.py              # latest issue vs the previous one, P/E at the current S&P 500 level, the last 8 issues, the sectors the text names
+python scripts/factset.py --weeks 12   # more issues in the trend table
+python scripts/factset.py --no-price   # no API call: FactSet's own close only
+python scripts/factset.py --json fs.json  # also write a JSON file
+```
+
+The S&P 500 level takes 2 API calls (the quote of `^GSPC` and its daily closes, which date the close FactSet used). `--price 7297.49 --price-date 2026-11-27` uses a level you give, `--dir D` reads another folder and `--refresh` skips the cache. The next-12-month and calendar-year EPS, the calendar-year P/Es (at FactSet's close and now) and every P/E at the current level are estimates the script works out; FactSet does not publish them, the output labels each one, and `references/metrics.md` section 9 gives the method. Only the forward 12-month P/E at FactSet's close is FactSet's own. The tables also hold FactSet's bottom-up target and the buy / hold / sell split, which are not shown (v2.0 gives no price targets or ratings). The `macro.py` dashboard has the same section before its data notes: `--no-factset` leaves it out, `--factset-dir D` reads another folder.
+
 The fa-2.0 document for other tools:
 
 ```bash
@@ -297,7 +321,8 @@ python ui/server.py
 
 On a Mac, use `python3 ui/server.py`, started from a Terminal window where `~/.zshrc` is already set up. Then open **http://127.0.0.1:8765** in a browser; press Ctrl+C to stop. If the port is taken, pick another: `python ui/server.py --port 9000`. After the code is updated, stop it with Ctrl+C and start it again so the page uses the new code.
 
-- **Reads the `FMP_*` variables saved with `setx` at start-up:** even if the terminal was opened before `setx`.
+- **Reads the `FMP_*` variables and `FACTSET_DIR` saved with `setx` at start-up:** even if the terminal was opened before `setx`.
+- **The S&P 500 panel on the home view:** before a ticker is entered, the home view shows "S&P 500 earnings & valuation (FactSet Earnings Insight)": the forward P/E with its 5- and 10-year averages, the forward P/E and both calendar years' P/E at the current level (labelled as estimates), the quarter's earnings growth, beat rates and guidance, a chart of the forward P/E, the change from the previous issue, the sectors the text names and the last few issues. Analyzing a stock folds the panel; click its title to open it again. When no tables are found, the panel lists where it looked.
 - **Settings on the page:** ticker, comparison companies, discount rate % (blank = automatic, tied to Treasuries), growth years 1-5 %, terminal growth %, starting FCF (latest or 3-year average), macro backdrop, ignore cache.
 - **What the page shows:** the same facts as the report, from the same fa-2.0 document: a header with the company, its price, the day's change and market cap, tiles of key figures, and the report's sections. Data fetched earlier through a third-party proxy gets a notice at the top naming its source.
 - **What only the page shows:** the share price over the past year (daily candles with volume, weekly candles when the chart is too narrow, over 3M, 6M, YTD or 1Y; hovering shows a day's open, high, low and close), and the page's "Price range" tab with the "Forward P/E range" tiles in the header. The page's price range goes by method: forward P/E and forward EV/EBITDA (the 25th percentile, median and 75th percentile of the 3-year distribution times the next-12-month estimates now and at each fiscal year end), the DCF, the lowest and highest close of the past 52 weeks, and the range the past year's volatility gives to each fiscal year end. `ui/price_range.py` works them out from fa-2.0 and the daily closes; none is a forecast, and none is written to fa-2.0 or the report. A measure that is not meaningful for the type of company, or a price that is not positive, is left out.
@@ -305,7 +330,7 @@ On a Mac, use `python3 ui/server.py`, started from a Terminal window where `~/.z
 - **Links open directly:** for example `http://127.0.0.1:8765/?symbol=NVDA` analyzes NVDA straight away.
 - **Local only:** the page listens on 127.0.0.1, so other devices on your network cannot open it.
 
-The page runs the same analysis as `analyze.py` (the same fa-2.0 document and report), and both share the same cache. For the candles the page makes 1 more API call (the past year's daily open, high, low and close); without them it draws the daily closes.
+The page runs the same analysis as `analyze.py` (the same fa-2.0 document and report), and both share the same cache. For the candles the page makes 1 more API call (the past year's daily open, high, low and close); without them it draws the daily closes. Each page load (also a `?symbol=` link) makes up to 2 more API calls for the S&P 500 level (as `factset.py` does).
 
 ---
 
@@ -336,6 +361,7 @@ python scripts/fmp_client.py clear-cache
 | A Mac says `command not found: python` | Use `python3` on a Mac |
 | On a Mac, Claude says `FMP_API_KEY is not set` although Terminal has it | The Claude desktop app did not read `~/.zshrc`. Also put the key in the `env` block of `~/.claude/settings.json` (step 4 ⑥), then quit the app with ⌘ + Q and reopen it |
 | On a Mac, `CERTIFICATE_VERIFY_FAILED` when connecting to FMP's official servers | Python installed from python.org ships without certificates. Open Applications → Python 3.x and double-click `Install Certificates.command` once |
+| The home view says "No FactSet tables found", or `factset.py` prints `No FactSet tables found` | The two tables are not where the scripts look. With `FACTSET_DIR` set, that folder is the only one tried: point it at the tables' folder, or remove it. Without it, copy the tables into `data/factset` of the copy you run the script or the page from (see "Other optional environment variables"). After changing the variable, open a new terminal and restart the page |
 | The web page does not open / the port is taken | Check that `server.py` is still running, or use another port: `--port 9000` |
 | Some metrics show n/a or are meaningless for a financial company or REIT | Expected: gross margin, EV multiples and DCF do not apply to banks and insurers. The report's "Company type" note names the measures that do not apply |
 | The DCF discount rate says `fixed default` | The Treasury or equity risk premium endpoint returned no data, so the fixed 9% was used this time. Run `fmp_client.py check` to see which endpoint failed |

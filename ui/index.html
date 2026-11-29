@@ -106,6 +106,25 @@ button.lang { background: var(--card); color: var(--text); border: 1px solid var
   border-radius: 50%; animation: s 0.8s linear infinite; vertical-align: -2px; margin-right: 6px; }
 @keyframes s { to { transform: rotate(360deg); } }
 details { margin-top: 10px; } summary { cursor: pointer; color: var(--muted); }
+/* the S&P 500 panel of the home view (FactSet Earnings Insight) */
+details.market { margin-top: 14px; }
+details.market > summary { color: var(--text); }
+details.market > summary .mt { font-size: 16px; font-weight: 700; }
+details.market > summary .sub { margin-left: 8px; }
+.fsgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 18px; }
+.fsgrid > div, .fswide { overflow-x: auto; }
+@media (max-width: 860px) { .fsgrid { grid-template-columns: minmax(0, 1fr); } }
+tr.grp th { background: transparent; color: var(--text); text-align: left; padding-top: 12px; }
+.market h3 { margin-top: 16px; }
+.market .note { font-size: 12px; color: var(--muted); margin: 4px 0 10px; }
+.market details.fsx > summary { font-size: 12px; color: var(--muted); }
+.market .fsfail { color: var(--neg); }
+.market th, .market .fscmp td:first-child, .market .fsest td:first-child { white-space: normal; }
+.market table { overflow-wrap: normal; }
+@media (max-width: 640px) { .market .fsest { font-size: 12px; } .market .fsest td:last-child { white-space: normal; } }
+@media (max-width: 640px) { .market th, .market td { padding: 6px 5px; } }
+.market a { color: var(--accent); }
+button.lnk { background: transparent; color: var(--accent); border: 0; padding: 0; font-weight: 500; font-size: 12px; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; margin: 0; }
 </style>
 </head>
@@ -126,6 +145,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; margin: 0
     <label class="chk"><input type="checkbox" name="refresh" value="1"><span data-i18n="c_refresh"></span></label>
     <button id="go" data-i18n="go"></button>
   </form>
+  <div id="market"></div>
   <div id="out"></div>
 </div>
 <script src="i18n.js"></script>
@@ -176,6 +196,7 @@ $("#lang").onclick = () => {
   LANG = LANG === "zh" ? "en" : "zh";
   try { localStorage.setItem("lang", LANG); } catch (e) {}
   applyLang();
+  if (lastMarket) renderMarket();
   if (lastData) render(lastData);
   else if ($("#go").disabled) $("#out").innerHTML = loadingHtml(lastSymbol);
 };
@@ -605,6 +626,360 @@ function render(data) {
   });
 }
 
+// The S&P 500 earnings & valuation panel of the home view, from the FactSet Earnings Insight tables: /api/factset
+// answers {"factset": the view of scripts/factset.py}. Only ui/server.py answers it: where the request fails (the
+// decision engine's page), the panel is left out. It is open on the home view and folds into one line once a stock
+// is analysed. The EPS and P/E on calendar years and at the current S&P 500 level are estimates worked out by
+// factset.py from FactSet's figures, and the panel says so; FactSet's analyst figures are not shown.
+let lastMarket = null, marketOpen = !new URLSearchParams(location.search).get("symbol");
+let marketBusy = false, marketFailed = false, trendOpen = false, fsxOpen = false;
+const fx = (v, d = 1) => v == null ? "n/a" : v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+const fpc = v => v == null ? "n/a" : v.toFixed(1) + "%";
+const fbt = v => v == null ? "n/a" : (Math.abs(v - Math.round(v)) < 1e-9 ? v.toFixed(0) : v.toFixed(1)) + "%";
+const sg = (v, d = 1, u = "") => v == null ? "" : Math.abs(v) < 0.5 * 10 ** -d ? (0).toFixed(d) + u
+  : (v > 0 ? "+" : "") + v.toFixed(d) + u;
+
+// The S&P 500 panel's data (/api/factset). The decision engine's server has no such route: the panel stays empty.
+// A reload that fails keeps what the panel shows, with a note.
+async function loadMarket(refresh) {
+  if (marketBusy) return;
+  marketBusy = true;
+  const btn = $("#fsrefresh"), hadFocus = !!btn && document.activeElement === btn;
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch("/api/factset" + (refresh ? "?refresh=1" : ""));
+    if (!res.ok) throw new Error(res.statusText);
+    lastMarket = (await res.json()).factset || null;
+    marketFailed = false;
+  } catch (e) {
+    if (!refresh) lastMarket = null;
+    marketFailed = !!(refresh && lastMarket);
+  }
+  marketBusy = false;
+  renderMarket();
+  // the panel is redrawn: give the focus back to the button when the reader pressed it and has not moved on
+  const now = document.activeElement;
+  if (hadFocus && (!now || now === document.body)) $("#fsrefresh")?.focus();
+}
+
+const fsGrowthType = g => ({ blended: t("fs_gt_blended"), estimated: t("fs_gt_estimated") })[g] || g || "";
+function fsLabel(r, gt) {
+  const p = r.period || "n/a";
+  return ({ fwd_pe: t("fs_r_fwd_pe"), fwd_pe_5y: t("fs_r_fwd_pe_5y"), fwd_pe_10y: t("fs_r_fwd_pe_10y"),
+    ttm_pe: t("fs_r_ttm_pe"), close: t("fs_r_close"), eps_growth: t("fs_r_eps_growth", p, gt),
+    rev_growth: t("fs_r_rev_growth", p), net_margin: t("fs_r_net_margin", p), q_next_eps_growth: t("fs_r_q_next", p),
+    cy_eps_growth: t("fs_r_cy", p), cy_next_eps_growth: t("fs_r_cy", p), reported: t("fs_r_reported", p),
+    beat_eps_pct: t("fs_r_beat_eps"), beat_rev_pct: t("fs_r_beat_rev"), guidance: t("fs_r_guidance", p) })[r.key] || r.label;
+}
+const fsRep = r => r.count != null ? t("fs_cos", r.count) : r.text;
+const fsPair = a => a ? a.map(x => x == null ? "n/a" : x.toFixed(0)).join(" / ") : "n/a";
+// the previous issue's period and growth type, when they differ from the latest issue's (then there is no change)
+const fsPrevTag = (r, s) => {
+  const extra = [r.prev_period, r.prev_note && fsGrowthType(r.prev_note)].filter(Boolean);
+  return extra.length && s !== "n/a" ? `${s} (${extra.join(", ")})` : s;
+};
+function fsCell(r, which) {
+  const v = r[which];
+  let s;
+  if (r.kind === "pe") s = fx(v);
+  else if (r.kind === "level") s = fx(v, 2);
+  else if (r.kind === "pct") s = r.key.startsWith("beat") ? fbt(v) : fpc(v);
+  else if (r.kind === "reported") s = !v ? "n/a" : fsRep(v);
+  else s = fsPair(v);
+  return which === "prev" ? fsPrevTag(r, s) : s;
+}
+function fsChange(r) {
+  const c = r.change;
+  if (c == null) return "";
+  if (r.kind === "level") return sg(c * 100, 1, "%");
+  if (r.kind === "guidance") return c.map(x => x == null ? "" : sg(x, 0)).join(" / ");
+  if (r.kind === "reported") return sg(c, Number.isInteger(c) ? 0 : 1, t("fs_pt"));
+  return sg(c, 1, r.kind === "pct" ? t("fs_pt") : "");
+}
+const fsLevel = lv => lv.source === "quote" ? t("fs_lv_quote", lv.time ? lv.time.slice(5) : "")
+  : lv.source === "close" ? t("fs_lv_close", lv.date) : t("fs_lv_given", lv.date || "");
+// why there is no S&P 500 level (factset.py writes these notes in English)
+function fsNote(n) {
+  let m;
+  if (!n) return "";
+  if (n === "not fetched (no FMP key)") return t("fs_ln_nokey");
+  if ((m = n.match(/^not fetched: ([\s\S]*)$/))) return t("fs_ln_err", m[1]);
+  if ((m = n.match(/^unavailable from FMP(?: \(([\s\S]*)\))?$/))) return t("fs_ln_unavail", m[1] || "");
+  return n;
+}
+const fsWhy = e => ({ missing: t("fs_est_missing"), invalid: t("fs_est_invalid") })[e.status] || e.status || "n/a";
+const fsWhyCy = e => e.status !== "ok" ? fsWhy(e)
+  : e.cy_status === "missing" ? (e.cy_missing || []).map(k => k === "cy" ? t("fs_cy_nolabel") : t("fs_cy_missing")).join(LANG === "zh" ? "，" : "; ")
+    || t("fs_cy_missing")
+  : ({ invalid: t("fs_cy_invalid"), window: t("fs_cy_window", e.asof_year, e.cy_year) })[e.cy_status] || e.cy_status;
+const fsExt = x => ({ verbatim: t("fs_x_verbatim"), "partly paraphrased": t("fs_x_partly") })[x] || x || "n/a";
+const fsRow = (v, g, k) => (v.compare?.[g] || []).find(r => r.key === k) || {};
+const th = (s, l) => `<th${l ? ' class="l"' : ""}>${esc(s)}</th>`;
+
+function fsTiles(v) {
+  const L = v.latest, e = v.estimates || {}, lv = v.level, ok = e.status === "ok", cyOk = ok && e.cy_status === "ok";
+  // the previous issue's figure: with its quarter when that is another one, so no tile compares two quarters
+  const prev = (r, f) => v.previous && r.prev != null ? t("fs_prev", fsPrevTag(r, f(r.prev))) : "";
+  const y = (L.cy || "").match(/(\d{4})$/);
+  const labels = cyOk ? e.cy.map(r => r.label) : [L.cy || "CY", y ? `CY ${+y[1] + 1}` : "CY"];
+  const why = fsNote(v.level_note) || t("fs_no_level");
+  const est = i => !cyOk ? ["n/a", fsWhyCy(e)] : !lv ? ["n/a", why]
+    : [fx(e.cy[i].pe_now), t("fs_t_cy_n", fx(e.cy[i].eps), e.cy[i].growth == null ? "" : fpc(e.cy[i].growth))];
+  const gq = fsRow(v, "earnings", "eps_growth"), ttm = fsRow(v, "valuation", "ttm_pe"), gd = fsRow(v, "season", "guidance");
+  return tile(t("fs_t_fwd"), [fx(L.fwd_pe), t("fs_t_fwd_n", fx(L.fwd_pe_5y), fx(L.fwd_pe_10y))]) +
+    tile(t("fs_t_now"), !ok ? ["n/a", fsWhy(e)] : !lv ? ["n/a", why]
+      : [fx(e.ntm.pe_now), `${fx(lv.value, 2)} · ${fsLevel(lv)}`]) +
+    tile(t("fs_t_cy", labels[0]), est(0)) + tile(t("fs_t_cy", labels[1]), est(1)) +
+    tile(t("fs_t_q", L.headline_q || "", fsGrowthType(L.growth_type)), [fpc(L.eps_growth), prev(gq, fpc)]) +
+    tile(t("fs_t_ttm"), [fx(L.ttm_pe), prev(ttm, fx)]) +
+    tile(t("fs_t_beat", L.scorecard_q || ""), [`${fbt(L.beat_eps_pct)} / ${fbt(L.beat_rev_pct)}`,
+      L.reported ? t("fs_t_reported", fsRep(L.reported)) : ""]) +
+    tile(t("fs_t_guide", L.guidance_q || ""), [fsPair(gd.latest), prev(gd, fsPair)]);
+}
+
+function fsCompare(v) {
+  const L = v.latest, P = v.previous, gt = fsGrowthType(L.growth_type);
+  const head = `<tr>${th(t("fs_c_item"))}${th(L.report_date)}${P ? th(P.report_date) + th(t("fs_c_change")) : ""}</tr>`;
+  const groups = [["valuation", t("fs_g_valuation")], ["earnings", t("fs_g_earnings")],
+    ["season", t("fs_g_season", v.compare.season[0]?.period || "")]];
+  let body = "";
+  for (const [k, name] of groups) {
+    body += `<tr class="grp"><th colspan="${P ? 4 : 2}">${esc(name)}</th></tr>`;
+    for (const r of v.compare[k]) body += `<tr><td>${esc(fsLabel(r, gt))}</td><td>${esc(fsCell(r, "latest"))}</td>` +
+      (P ? `<td>${esc(fsCell(r, "prev"))}</td><td>${esc(fsChange(r))}</td>` : "") + "</tr>";
+  }
+  const rep = L.reported || {}, small = rep.count != null || (rep.pct != null && rep.pct < 20);
+  return `<h3>${esc(P ? t("fs_c_title") : t("fs_c_title_one"))}</h3><table class="fscmp"><thead>${head}</thead>` +
+    `<tbody>${body}</tbody></table>` +
+    (small ? `<p class="note">${esc(t("fs_small", rep.count != null ? t("fs_cos", rep.count) : t("fs_share", rep.text), L.scorecard_q || ""))}</p>` : "");
+}
+
+function fsEstimates(v) {
+  const e = v.estimates || {}, lv = v.level, L = v.latest, ok = e.status === "ok";
+  let h = `<h3>${esc(t("fs_e_title"))}</h3><p class="note">`;
+  if (lv) h += esc(lv.change == null ? t("fs_e_level_only", fx(lv.value, 2), fsLevel(lv))
+    : t("fs_e_level", fx(lv.value, 2), fsLevel(lv), sg(lv.change * 100, 1, "%"), fx(L.close, 2)));
+  else h += esc(ok ? t("fs_e_nolevel", fsNote(v.level_note)) : t("fs_e_nolevel_only", fsNote(v.level_note)));
+  h += "</p>";
+  if (!ok) return h + `<p class="note">${esc(t("fs_e_none", fsWhy(e)))}</p>`;
+  const rows = [e.ntm, ...(e.cy || [])].map((r, i) => `<tr><td>${esc(i ? r.label : t("fs_e_ntm"))}</td><td>${fx(r.eps)}</td>` +
+    `<td>${r.growth == null ? "" : fpc(r.growth)}</td><td><b>${lv ? fx(r.pe_now) : "n/a"}</b></td>` +
+    `<td>${esc(i ? fx(r.pe_factset_close) : t("fs_e_published", fx(r.pe_factset_close)))}</td></tr>`).join("");
+  let note = t("fs_e_method_ntm", fx(L.close, 2), fx(L.fwd_pe));
+  if (e.cy_status === "ok") {
+    const w = e.weight, g = 1 + e.growth_next / 100;
+    note += " " + t("fs_e_method_cy", v.asof, w.toFixed(3), e.cy[0].label, e.days_left, e.year_days, (1 - w).toFixed(3),
+      e.cy[1].label, fx(e.ntm.eps), g.toFixed(3), (e.spread * 100).toFixed(1));
+  } else note += " " + t("fs_e_nocy", fsWhyCy(e));
+  if (lv) note += " " + t("fs_e_assume", v.asof);
+  const check = v.close_check || (v.asof_confirmed ? "matched" : "unchecked");
+  if (check === "no_match") note += " " + t("fs_e_nomatch", fx(L.close, 2), v.asof);
+  else if (check === "unchecked") note += " " + t("fs_e_asof", v.asof);
+  return h + `<table class="fsest"><thead><tr>${th(t("fs_e_basis"))}${th(t("fs_e_eps"))}${th(t("fs_e_growth"))}${th(t("fs_e_pe_now"))}` +
+    `${th(t("fs_e_pe_close"))}</tr></thead><tbody>${rows}</tbody></table><p class="note">${esc(note)}</p>`;
+}
+
+function fsSectors(v) {
+  const s = v.sectors;
+  if (!s?.rows?.length) return "";
+  const one = s.quarter;   // the quarter of every growth figure, or null when the issue named several
+  const growth = r => r.eps_growth == null ? "n/a" : (!one && r.quarter ? `${r.quarter} ` : "") + fpc(r.eps_growth);
+  const P = !!v.previous;   // with one issue only there is no change to show
+  const rows = s.rows.map(r => `<tr><td>${esc(LANG === "zh" ? gicsZh(r.sector) : r.sector)}</td><td>${esc(growth(r))}</td>` +
+    (P ? `<td>${sg(r.eps_growth_change, 1, t("fs_pt"))}</td>` : "") + `<td>${fx(r.fwd_pe)}</td>` +
+    (P ? `<td>${sg(r.fwd_pe_change, 1)}</td>` : "") + "</tr>").join("");
+  return `<h3>${esc(t("fs_s_title", v.latest.report_date))}</h3><div class="fswide"><table><thead><tr>${th(t("fs_s_sector"))}` +
+    `${th(one ? t("fs_s_growth", one) : t("fs_s_growth_q"))}${P ? th(t("fs_c_change")) : ""}${th(t("fs_s_pe"))}` +
+    `${P ? th(t("fs_c_change")) : ""}</tr></thead><tbody>${rows}</tbody></table></div>` +
+    `<p class="note">${esc(P ? t("fs_s_note") : t("fs_s_note_one"))}</p>`;
+}
+
+function fsTrend(v) {
+  const rows = v.trend.map(i => {
+    const ng = [i.guidance_neg, i.guidance_pos];
+    const y = (i.cy || "").match(/(\d{4})$/), next = y ? `CY ${+y[1] + 1}` : "CY";
+    return `<tr><td>${esc(i.report_date)}</td><td>${fx(i.close, 2)}</td><td>${fx(i.fwd_pe)}</td><td>${fx(i.ttm_pe)}</td>` +
+      `<td>${i.eps_growth == null ? "n/a" : esc(`${i.headline_q || ""} ${fpc(i.eps_growth)}`)}</td>` +
+      `<td>${i.cy_eps_growth == null ? "n/a" : esc(`${i.cy || ""} ${fpc(i.cy_eps_growth)}`)}</td>` +
+      `<td>${i.cy_next_eps_growth == null ? "n/a" : esc(`${next} ${fpc(i.cy_next_eps_growth)}`)}</td>` +
+      `<td>${fbt(i.beat_eps_pct)} / ${fbt(i.beat_rev_pct)}</td>` +
+      `<td>${ng.every(x => x == null) ? "n/a" : esc(`${i.guidance_q || ""} ${fsPair(ng)}`)}</td></tr>`;
+  }).join("");
+  return `<details class="fstrend"${trendOpen ? " open" : ""}><summary>${esc(t("fs_tr_title", v.trend.length))}</summary>` +
+    `<div class="fswide"><table><thead><tr>` +
+    th(t("fs_tr_issue")) + th(t("fs_tr_close")) + th(t("fs_t_fwd")) + th(t("fs_t_ttm")) + th(t("fs_tr_q"), 1) +
+    th(t("fs_tr_cy"), 1) + th(t("fs_tr_cyn"), 1) + th(t("fs_tr_beat")) + th(t("fs_tr_guide"), 1) +
+    `</tr></thead><tbody>${rows}</tbody></table></div></details>`;
+}
+
+function fsNotes(v) {
+  const s = v.source, L = v.latest;
+  const weeks = (a, b) => Math.max(1, Math.round((Date.parse(b) - Date.parse(a)) / 864e5 / 7) - 1);
+  const gaps = (v.gaps || []).map(([a, b]) => t("fs_n_gap", a, b, weeks(a, b))).join(" ");
+  return `<p class="note">${esc(t("fs_n_tables", String(s.dir), s.issues, s.first, s.last))} ${esc(gaps)}</p>` +
+    (v.warnings || []).map(w => `<p class="note">${esc(t("fs_n_warn", w))}</p>`).join("") +
+    `<p class="note">${esc(t("fs_n_extract", L.report_date, fsExt(L.extraction)))}</p>` +
+    (L.notes ? `<details class="fsx"${fsxOpen ? " open" : ""}><summary>${esc(t("fs_n_more"))}</summary><p class="note">${esc(L.notes)}</p></details>` : "") +
+    `<p class="note">${esc(t("fs_n_source"))} <a href="${esc(L.pdf)}" target="_blank" rel="noopener">` +
+    `FactSet Earnings Insight ${esc(L.report_date)}</a> · <button type="button" class="lnk" id="fsrefresh">${esc(t("fs_refresh"))}</button>` +
+    (marketFailed ? ` <span class="fsfail">${esc(t("fs_reload_failed"))}</span>` : "") + `</p>`;
+}
+
+function fsSummary(v) {
+  const L = v.latest, e = v.estimates || {}, ok = e.status === "ok" && v.level;
+  const parts = [t("fs_sum", L.report_date, fx(L.fwd_pe), fx(L.fwd_pe_5y))];
+  if (ok) parts.push(t("fs_sum_now", fx(e.ntm.pe_now)));
+  if (ok && e.cy_status === "ok") parts.push(t("fs_sum_cy", e.cy.map(r => `${r.label} ${fx(r.pe_now)}`).join(" · ")));
+  return parts.join(" · ");
+}
+
+function renderMarket() {
+  const el = $("#market"), v = lastMarket;
+  if (!el) return;
+  if (!v) { el.innerHTML = ""; return; }
+  let body, sum;
+  if (v.status === "unreadable" || v.status === "empty") {   // tables found, but no issue could be read
+    sum = t("fs_bad_short");
+    body = `<p>${esc(t("fs_bad", String(v.source?.dir || (v.source?.looked || []).join(", ")), v.error || t("fs_bad_empty")))}</p>`;
+  } else if (v.status !== "ok") {
+    sum = t("fs_none_short");
+    body = v.source?.how === "FACTSET_DIR" ? `<p>${esc(t("fs_none_env", (v.source.looked || [])[0] || ""))}</p>`
+      : `<p>${esc(t("fs_none"))}</p><p class="note">${esc(t("fs_looked", (v.source?.looked || []).join(", "),
+        v.source?.error || v.status))}</p>`;
+  } else {
+    sum = fsSummary(v);
+    body = (v.stale ? `<div class="notice">${esc(t("fs_stale", v.age_days))}</div>` : "") +
+      `<p class="sub">${esc(t("fs_issue", v.latest.report_date, v.previous?.report_date || "n/a"))}` +
+      (v.asof_confirmed ? " " + esc(t("fs_close_on", fx(v.latest.close, 2), v.close_date)) : "") + `</p>` +
+      `<div class="stats">${fsTiles(v)}</div>` +
+      `<h3>${esc(t("fs_ch_title"))}</h3><div class="readout fsread"></div><div class="chartbox fschart"></div>` +
+      `<div class="fsgrid"><div>${fsCompare(v)}</div><div>${fsEstimates(v)}</div></div>` +
+      fsSectors(v) + fsTrend(v) + fsNotes(v);
+  }
+  el.innerHTML = `<details class="card market"${marketOpen ? " open" : ""}><summary><span class="mt">` +
+    `${esc(t("fs_title"))}</span><span class="sub">${esc(sum)}</span></summary>${body}</details>`;
+  const d = el.querySelector("details");
+  d.ontoggle = () => { marketOpen = d.open; if (d.open) drawMarketChart(); };
+  const tr = el.querySelector(".fstrend");
+  if (tr) tr.ontoggle = () => { trendOpen = tr.open; };
+  const fx2 = el.querySelector(".fsx");
+  if (fx2) fx2.ontoggle = () => { fsxOpen = fx2.open; };
+  const rb = el.querySelector("#fsrefresh");
+  if (rb) rb.onclick = () => loadMarket(true);
+  drawMarketChart();
+}
+
+// The forward P/E of each issue with its 5- and 10-year averages (FactSet), and the estimate at the current S&P 500
+// level as a hollow point after the last issue. Hover or arrow keys show one issue's figures.
+let fsObserver = null;
+function drawMarketChart() {
+  const el = $(".fschart");
+  if (fsObserver) fsObserver.disconnect();
+  if (!el || !$("#market details")?.open) return;
+  fsObserver = new ResizeObserver(() => {
+    const w = Math.floor(el.clientWidth);
+    if (w && w !== el._w) { el._w = w; drawFs(el, w); }
+  });
+  fsObserver.observe(el);
+}
+
+// the width of a chart label at 11px: CJK characters are about twice as wide as digits and Latin letters
+const fsTextW = s => [...s].reduce((n, c) => n + (c.charCodeAt(0) > 0x2e7f ? 11 : 6.4), 0);
+
+function drawFs(el, w) {
+  const v = lastMarket, hist = (v.history || []).filter(h => h.fwd_pe != null), ro = $(".fsread");
+  if (hist.length < 2) { el.innerHTML = `<p class="sub">${esc(t("fs_no_chart"))}</p>`; return; }
+  const e = v.estimates || {}, lv = v.level, nowPe = e.status === "ok" && lv ? e.ntm.pe_now : null;
+  const nowDay = nowPe != null ? (lv.date || v.today) : null;
+  const last = hist[hist.length - 1];
+  // the right-margin labels: the averages' latest values, the latest issue's P/E and the estimate now
+  const refs = [["fwd_pe_5y", t("fs_ch_5y")], ["fwd_pe_10y", t("fs_ch_10y")]].map(([key, name]) => {
+    const pts = hist.filter(h => h[key] != null);
+    return { key, pts, text: pts.length ? `${name} ${fx(pts[pts.length - 1][key])}` : "" };
+  });
+  const lastText = `${last.report_date === v.latest.report_date ? t("fs_ch_last") : last.report_date} ${fx(last.fwd_pe)}`;
+  const nowText = nowPe != null ? `${t("fs_ch_now")} ${fx(nowPe)}` : "";
+  const R = Math.min(Math.ceil(Math.max(...[...refs.map(r => r.text), lastText, nowText].map(fsTextW))) + 16,
+    Math.round(w * 0.4));
+  const day = s => Date.parse(s + "T00:00:00Z");
+  const X0 = 36, PW = Math.max(60, w - R - X0);
+  const top = 12, HP = Math.round(Math.min(230, Math.max(160, w * 0.22))), bottom = top + HP, H = bottom + 22;
+  const t0 = day(hist[0].report_date), t1 = Math.max(day(last.report_date), nowDay ? day(nowDay) : 0);
+  const xs = s => X0 + (day(s) - t0) / ((t1 - t0) || 1) * PW;
+  const vals = hist.flatMap(h => [h.fwd_pe, h.fwd_pe_5y, h.fwd_pe_10y]).filter(x => x != null)
+    .concat(nowPe != null ? [nowPe] : []);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  const pad = (hi - lo) * 0.12 || 1;
+  lo -= pad; hi += pad;
+  const y = p => top + (hi - p) / (hi - lo) * HP;
+  let g = "";
+  for (const tv of niceTicks(lo, hi, 4)) {
+    const yy = Math.round(y(tv)) + 0.5;
+    g += `<line x1="${X0}" x2="${X0 + PW}" y1="${yy}" y2="${yy}" stroke="var(--border)"/>` +
+         `<text x="${X0 - 6}" y="${yy + 4}" text-anchor="end">${fmtTick(tv)}</text>`;
+  }
+  let lastX = -1e9;
+  hist.forEach((h, i) => {
+    if (i && h.report_date.slice(0, 7) === hist[i - 1].report_date.slice(0, 7)) return;
+    const x = xs(h.report_date);
+    if (x - lastX < 44) return;
+    lastX = x;
+    g += `<text x="${Math.max(x, X0 + 12)}" y="${H - 4}" text-anchor="middle">${esc(t("month", h.report_date.slice(0, 4), +h.report_date.slice(5, 7)))}</text>`;
+  });
+  g += `<line x1="${X0}" x2="${X0 + PW}" y1="${bottom + 0.5}" y2="${bottom + 0.5}" stroke="var(--border)"/>`;
+  // labels in the right margin, pushed apart so they never overlap
+  const labels = [];
+  let marks = "";
+  for (const r of refs) {
+    if (!r.pts.length) continue;
+    let d = "";
+    r.pts.forEach((h, i) => { const x = xs(h.report_date).toFixed(1), yy = y(h[r.key]).toFixed(1); d += i ? `H${x}V${yy}` : `M${x},${yy}`; });
+    labels.push({ y: y(r.pts[r.pts.length - 1][r.key]), text: r.text });
+    marks += `<path d="${d}H${(X0 + PW).toFixed(1)}" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3"/>`;
+  }
+  const pts = hist.map(h => [xs(h.report_date), y(h.fwd_pe)]);
+  marks += `<path d="${pts.map(([x, yy], i) => (i ? "L" : "M") + x.toFixed(1) + "," + yy.toFixed(1)).join("")}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round"/>`;
+  marks += pts.map(([x, yy], i) => `<circle class="fsdot" data-i="${i}" cx="${x.toFixed(1)}" cy="${yy.toFixed(1)}" r="4" fill="var(--accent)" stroke="var(--card)" stroke-width="2"/>`).join("");
+  const [lx, ly] = pts[pts.length - 1];
+  labels.push({ y: ly, text: lastText });
+  if (nowPe != null) {
+    const nx = xs(nowDay), ny = y(nowPe);
+    marks += `<line x1="${lx}" y1="${ly}" x2="${nx}" y2="${ny}" stroke="var(--accent)" stroke-width="2" stroke-dasharray="3 3"/>` +
+      `<circle cx="${nx}" cy="${ny}" r="5" fill="var(--card)" stroke="var(--accent)" stroke-width="2"/>`;
+    labels.push({ y: ny, text: nowText });
+  }
+  labels.sort((a, b) => a.y - b.y);
+  for (let i = 1; i < labels.length; i++) labels[i].y = Math.max(labels[i].y, labels[i - 1].y + 14);
+  const lab = labels.map(l => `<text x="${X0 + PW + 10}" y="${(l.y + 4).toFixed(1)}" fill="var(--text)">${esc(l.text)}</text>`).join("");
+  el.innerHTML = `<svg width="${w}" height="${H}" viewBox="0 0 ${w} ${H}" role="img" tabindex="0" aria-label="${esc(t("fs_ch_title"))}">
+    ${g}${marks}${lab}<line class="xh" x1="0" x2="0" y1="${top}" y2="${bottom}" stroke="var(--muted)" visibility="hidden"/>
+    <rect x="${X0}" y="0" width="${PW}" height="${bottom}" fill="transparent"/></svg>`;
+  const svg = el.querySelector("svg"), xh = svg.querySelector(".xh"), dots = svg.querySelectorAll(".fsdot");
+  const show = i => {
+    const h = hist[i];
+    ro.innerHTML = `<span>${esc(h.report_date)}</span><span>${esc(t("fs_t_fwd"))} <b>${fx(h.fwd_pe)}</b></span>` +
+      `<span>${esc(t("fs_ch_5y"))} <b>${fx(h.fwd_pe_5y)}</b></span><span>${esc(t("fs_ch_10y"))} <b>${fx(h.fwd_pe_10y)}</b></span>` +
+      `<span>${esc(t("fs_t_ttm"))} <b>${fx(h.ttm_pe)}</b></span><span>${esc(t("fs_tr_close"))} <b>${fx(h.close, 2)}</b></span>`;
+    dots.forEach((d, j) => d.setAttribute("r", j === i ? 6 : 4));
+  };
+  let cur = null;
+  const point = i => {
+    cur = Math.max(0, Math.min(hist.length - 1, i));
+    xh.setAttribute("x1", pts[cur][0]); xh.setAttribute("x2", pts[cur][0]); xh.setAttribute("visibility", "visible");
+    show(cur);
+  };
+  const nearest = x => pts.reduce((b, p, i) => Math.abs(p[0] - x) < Math.abs(pts[b][0] - x) ? i : b, 0);
+  const leave = () => { cur = null; xh.setAttribute("visibility", "hidden"); show(hist.length - 1); };
+  svg.onpointermove = svg.onpointerdown = ev => point(nearest(ev.clientX - svg.getBoundingClientRect().left));
+  svg.onpointerleave = leave;
+  svg.onblur = leave;
+  svg.onkeydown = ev => {
+    const d = { ArrowLeft: -1, ArrowRight: 1, Home: -hist.length, End: hist.length }[ev.key];
+    if (d) { ev.preventDefault(); point((cur ?? hist.length - 1) + d); }
+  };
+  show(hist.length - 1);
+}
+
 const loadingHtml = sym => `<div class="card"><span class="spin"></span>${esc(t("loading", sym))}</div>`;
 
 $("#f").onsubmit = async e => {
@@ -612,6 +987,9 @@ $("#f").onsubmit = async e => {
   const q = new URLSearchParams(new FormData(e.target));
   q.set("symbol", q.get("symbol").trim().toUpperCase());
   lastSymbol = q.get("symbol"); lastData = null; curTab = 0;
+  marketOpen = false;                     // the panel folds into one line above the analysis, also when it
+  const mk = $("#market details");        // arrives after the analysis started
+  if (mk) mk.open = false;
   $("#go").disabled = true;
   $("#out").innerHTML = loadingHtml(lastSymbol);
   try {
@@ -626,6 +1004,7 @@ $("#f").onsubmit = async e => {
 };
 
 applyLang();
+loadMarket(false);
 const s0 = new URLSearchParams(location.search).get("symbol");
 if (s0) { $("#symbol").value = s0; $("#f").requestSubmit(); }
 </script>
