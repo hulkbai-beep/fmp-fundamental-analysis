@@ -78,6 +78,7 @@ svg text.chip { fill: var(--card); font-weight: 600; }
 svg text.gh { fill: var(--muted); font-size: 12px; font-weight: 600; }
 svg text.ml { fill: var(--text); font-size: 13px; }
 svg text.val { fill: var(--muted); font-size: 12px; }
+svg text.halo { paint-order: stroke; stroke: var(--card); stroke-width: 3px; stroke-linejoin: round; }
 .tip { position: absolute; z-index: 2; pointer-events: none; background: var(--card); border: 1px solid var(--border);
   border-radius: 8px; padding: 8px 10px; font-size: 12px; line-height: 1.6; white-space: nowrap;
   box-shadow: 0 4px 16px rgba(0, 0, 0, .12); }
@@ -124,6 +125,15 @@ tr.grp th { background: transparent; color: var(--text); text-align: left; paddi
 @media (max-width: 640px) { .market .fsest { font-size: 12px; } .market .fsest td:last-child { white-space: normal; } }
 @media (max-width: 640px) { .market th, .market td { padding: 6px 5px; } }
 .market a { color: var(--accent); }
+.market .vs { color: var(--muted); font-size: 12px; margin-left: 4px; }
+.market tr.fsown input { width: 78px; padding: 3px 6px; text-align: right; }
+.market tr.fsown label { display: inline; color: var(--text); font-size: inherit; }
+.fslvchart .tip { white-space: normal; }
+.market .fslv th .vs { display: block; margin-left: 0; font-weight: 400; }
+@media (max-width: 640px) { .market .fslv td .vs { display: block; margin-left: 0; }
+  .market tr.fsown input { width: 64px; } }
+.market .fslv td:first-child { white-space: normal; text-align: left; }
+.market .fslv th:first-child { text-align: left; }
 button.lnk { background: transparent; color: var(--accent); border: 0; padding: 0; font-weight: 500; font-size: 12px; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; margin: 0; }
 </style>
@@ -656,8 +666,12 @@ async function loadMarket(refresh) {
     marketFailed = !!(refresh && lastMarket);
   }
   marketBusy = false;
+  const typing = document.activeElement?.id === "fspe";
   renderMarket();
-  // the panel is redrawn: give the focus back to the button when the reader pressed it and has not moved on
+  // the panel is redrawn: the reader typing a P/E keeps the box, with the caret at the end; else the focus goes
+  // back to the button when the reader pressed it and has not moved on
+  const box = $("#fspe");
+  if (typing && box) { const val = box.value; box.value = ""; box.focus(); box.value = val; return; }
   const now = document.activeElement;
   if (hadFocus && (!now || now === document.body)) $("#fsrefresh")?.focus();
 }
@@ -794,6 +808,115 @@ function fsSectors(v) {
     `<p class="note">${esc(P ? t("fs_s_note") : t("fs_s_note_one"))}</p>`;
 }
 
+// The S&P 500 level at FactSet's forward P/Es on each calendar year's EPS estimate (v.levels: sp500_levels() of
+// ui/price_range.py; for this page only, like the price ranges). The chart draws a bar per year from the lowest to
+// the highest level with a dot at each P/E and the current level as a vertical line; the table gives every number.
+// A P/E the reader types adds a row and an amber dot; it is remembered in this browser.
+let fsPe = (() => { try { return localStorage.getItem("fsPe") || ""; } catch (e) { return ""; } })();
+const fsPeVal = () => { const p = parseFloat(fsPe); return p > 0 && p <= 100 ? p : null; };
+const nbDay = d => String(d || "").replace(/-/g, "\u2011");   // a date that never breaks across lines
+const fsPeName = p => p.keys.map(k => ({ fwd_pe: t("fs_l_fwd"), fwd_pe_10y: t("fs_l_10y"), fwd_pe_5y: t("fs_l_5y"),
+  low: t("fs_l_low", p.issues, nbDay(p.low_date)), high: t("fs_l_high", p.issues, nbDay(p.high_date)) })[k] || k).join(" · ");
+const fsLvCell = (x, vs) => `${fx(x, 0)}${vs == null ? "" : `<span class="vs">${esc(sg(vs * 100, 1, "%"))}</span>`}`;
+const fsOwnCell = (L, i) => {
+  const p = fsPeVal(), y = L.years[i];
+  return p ? fsLvCell(y.eps * p, L.level ? y.eps * p / L.level - 1 : null) : "";
+};
+const fsYear = s => (String(s || "").match(/(\d{4})$/) || [])[1];
+
+function fsLevels(v) {
+  const L = v.levels;
+  if (!L) return "";
+  const h = `<h3>${esc(t("fs_l_title"))}</h3>`, e = v.estimates || {};
+  if (L.status !== "ok") return h + `<p class="note">${esc(t("fs_l_none", L.status === "no_years" ? fsWhyCy(e) : fsWhy(e)))}</p>`;
+  const ys = L.years;
+  const head = `<tr>${th(t("fs_l_pe"))}${th(t("fs_l_pe_col"))}` +
+    ys.map(y => `<th>${esc(y.label)}<span class="vs">${esc(t("fs_l_eps", fx(y.eps)))}</span></th>`).join("") + "</tr>";
+  const rows = L.pes.map((p, i) => `<tr><td>${esc(fsPeName(p))}</td><td>${fx(p.pe)}</td>` +
+    ys.map(y => `<td>${fsLvCell(y.levels[i], y.vs_now[i])}</td>`).join("") + "</tr>").join("");
+  const own = `<tr class="fsown"><td><label for="fspe">${esc(t("fs_l_own"))}</label></td>` +
+    `<td><input id="fspe" type="number" inputmode="decimal" min="1" max="100" step="0.1" placeholder="18.0" value="${esc(fsPe)}"></td>` +
+    ys.map((y, i) => `<td class="own">${fsOwnCell(L, i)}</td>`).join("") + "</tr>";
+  const now = L.level ? t("fs_l_now", fx(L.level, 2), ys.map(y => t("fs_l_pe_now", y.label, fx(y.pe_now))).join(t("fs_l_and"))) : t("fs_l_nolevel");
+  const [a, b] = [ys[0]?.label, ys[1]?.label];
+  const method = ys.length === 2 ? t("fs_l_method", a, b, fsYear(a) || a, (L.spread * 100).toFixed(1) + "%") : "";
+  return h + `<p class="note">${esc(t("fs_l_intro"))}</p><div class="chartbox rangechart fslvchart"></div>` +
+    `<div class="fswide"><table class="fslv"><thead>${head}</thead><tbody>${rows}${own}</tbody></table></div>` +
+    `<p class="note">${esc(now)} ${esc(method)}</p>`;
+}
+
+function drawFsLevels(el, w) {
+  const L = lastMarket?.levels;
+  if (!L || L.status !== "ok") return;
+  const ys = L.years, own = fsPeVal(), lv = L.level;
+  const RH = 46, top = 30, LW = Math.max(...ys.map(y => textW(y.label, 13))) + 16;
+  const rtxt = y => `${fx(y.low, 0)} – ${fx(y.high, 0)}`;
+  const VW = w < 480 ? 0 : Math.max(...ys.map(y => textW(rtxt(y), 12))) + 20;
+  const x0 = LW, x1 = w - VW - 10;
+  const vals = ys.flatMap(y => [y.low, y.high, own ? y.eps * own : y.low]).concat(lv ? [lv] : []);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  const pad = (hi - lo) * 0.05 || hi * 0.05 || 1;
+  lo -= pad; hi += pad;
+  const x = v => x0 + (v - lo) / (hi - lo) * (x1 - x0);
+  let marks = "", hits = "";
+  const bottom = top + ys.length * RH, H = bottom + 22;
+  ys.forEach((y, i) => {
+    const yy = top + i * RH, cy = yy + RH / 2 + 7;
+    hits += `<rect class="hit" data-i="${i}" x="0" y="${yy}" width="${w}" height="${RH}" rx="4"/>`;
+    marks += `<text class="ml" x="0" y="${cy + 4.5}">${esc(y.label)}</text>`;
+    const xa = x(y.low), xb = Math.max(x(y.high), xa + 4);
+    marks += `<rect x="${xa}" y="${cy - 5}" width="${xb - xa}" height="10" rx="5" fill="var(--c-pe)"/>`;
+    // a dot at each P/E, its value above it where there is room
+    const pts = L.pes.map((p, j) => ({ x: x(y.levels[j]), pe: p.pe, own: false }));
+    if (own) pts.push({ x: x(y.eps * own), pe: own, own: true });
+    let lastR = -1e9;
+    [...pts].sort((p, q) => p.x - q.x).forEach(p => {
+      marks += p.own
+        ? `<circle cx="${p.x}" cy="${cy}" r="5.5" fill="var(--c-vol)" stroke="var(--card)" stroke-width="2"/>`
+        : `<circle cx="${p.x}" cy="${cy}" r="4" fill="var(--card)" stroke="var(--text)" stroke-width="2"/>`;
+      const s = fx(p.pe), tw = textW(s, 11);
+      if (p.x - tw / 2 > lastR + 6) {
+        marks += `<text class="halo" x="${p.x}" y="${cy - 10}" text-anchor="middle">${esc(s)}</text>`;
+        lastR = p.x + tw / 2;
+      }
+    });
+    if (VW) marks += `<text class="val" x="${w}" y="${cy + 4}" text-anchor="end">${esc(rtxt(y))}</text>`;
+  });
+  let grid = "";
+  for (const v of niceTicks(lo, hi, Math.max(3, Math.round((x1 - x0) / 90)))) {
+    const xv = Math.round(x(v)) + 0.5;
+    if (xv < x0 - 1 || xv > x1 + 1) continue;
+    grid += `<line x1="${xv}" x2="${xv}" y1="${top - 4}" y2="${bottom}" stroke="var(--border)"/>` +
+            `<text x="${xv}" y="${H - 4}" text-anchor="middle">${fx(v, 0)}</text>`;
+  }
+  let now = "", nowLine = "";
+  if (lv) {
+    const xp = x(lv), label = t("fs_l_chip", fx(lv, 0)), cw = textW(label, 11, 600) + 16;
+    const cxp = Math.min(Math.max(xp, x0 + cw / 2), w - cw / 2);
+    nowLine = `<line x1="${xp}" x2="${xp}" y1="${top - 8}" y2="${bottom}" stroke="var(--text)" stroke-width="1.5" opacity=".7"/>`;
+    now = `<rect x="${cxp - cw / 2}" y="2" width="${cw}" height="20" rx="10" fill="var(--text)"/>` +
+          `<text class="chip" x="${cxp}" y="16" text-anchor="middle">${esc(label)}</text>`;
+  }
+  el.innerHTML = `<svg width="${w}" height="${H}" viewBox="0 0 ${w} ${H}" role="img" aria-label="${esc(t("fs_l_title"))}">
+    ${hits}${grid}<g class="marks">${nowLine}${marks}${now}</g></svg><div class="tip" hidden></div>`;
+  const tip = el.querySelector(".tip");
+  el.querySelectorAll(".hit").forEach(r => {
+    const i = +r.dataset.i, y = ys[i];
+    r.onpointermove = r.onpointerdown = ev => {
+      const line = (name, pe, v) => `<div>${esc(name)} ${fx(pe)} → <b>${fx(v, 0)}</b></div>`;
+      tip.innerHTML = `<div class="tt">${esc(y.label)} · ${esc(t("fs_l_eps", fx(y.eps)))}</div>` +
+        L.pes.map((p, j) => line(fsPeName(p), p.pe, y.levels[j])).join("") +
+        (own ? line(t("fs_l_own"), own, y.eps * own) : "");
+      tip.style.maxWidth = w + "px";
+      tip.hidden = false;
+      const bb = el.getBoundingClientRect(), tw = tip.offsetWidth;
+      tip.style.left = Math.max(0, Math.min(ev.clientX - bb.left + 14, w - tw)) + "px";
+      tip.style.top = (top + (i + 1) * RH + 4) + "px";
+    };
+    r.onpointerleave = () => { tip.hidden = true; };
+  });
+}
+
 function fsTrend(v) {
   const rows = v.trend.map(i => {
     const ng = [i.guidance_neg, i.guidance_pos];
@@ -853,7 +976,7 @@ function renderMarket() {
       (v.asof_confirmed ? " " + esc(t("fs_close_on", fx(v.latest.close, 2), v.close_date)) : "") + `</p>` +
       `<div class="stats">${fsTiles(v)}</div>` +
       `<h3>${esc(t("fs_ch_title"))}</h3><div class="readout fsread"></div><div class="chartbox fschart"></div>` +
-      `<div class="fsgrid"><div>${fsCompare(v)}</div><div>${fsEstimates(v)}</div></div>` +
+      fsLevels(v) + `<div class="fsgrid"><div>${fsCompare(v)}</div><div>${fsEstimates(v)}</div></div>` +
       fsSectors(v) + fsTrend(v) + fsNotes(v);
   }
   el.innerHTML = `<details class="card market"${marketOpen ? " open" : ""}><summary><span class="mt">` +
@@ -866,21 +989,35 @@ function renderMarket() {
   if (fx2) fx2.ontoggle = () => { fsxOpen = fx2.open; };
   const rb = el.querySelector("#fsrefresh");
   if (rb) rb.onclick = () => loadMarket(true);
+  const pe = el.querySelector("#fspe");
+  if (pe) pe.oninput = () => {
+    fsPe = pe.value;
+    try { localStorage.setItem("fsPe", fsPe); } catch (e) { /* remembered for this page view only */ }
+    const r = el.querySelector("tr.fsown");
+    if (r) r.querySelectorAll("td.own").forEach((td, i) => { td.innerHTML = fsOwnCell(lastMarket.levels, i); });
+    const ch = el.querySelector(".fslvchart");
+    if (ch && ch._w) drawFsLevels(ch, ch._w);
+  };
   drawMarketChart();
 }
 
 // The forward P/E of each issue with its 5- and 10-year averages (FactSet), and the estimate at the current S&P 500
 // level as a hollow point after the last issue. Hover or arrow keys show one issue's figures.
-let fsObserver = null;
+let fsObservers = [];
 function drawMarketChart() {
-  const el = $(".fschart");
-  if (fsObserver) fsObserver.disconnect();
-  if (!el || !$("#market details")?.open) return;
-  fsObserver = new ResizeObserver(() => {
-    const w = Math.floor(el.clientWidth);
-    if (w && w !== el._w) { el._w = w; drawFs(el, w); }
-  });
-  fsObserver.observe(el);
+  fsObservers.forEach(o => o.disconnect());
+  fsObservers = [];
+  if (!$("#market details")?.open) return;
+  for (const [sel, draw] of [[".fschart", drawFs], [".fslvchart", drawFsLevels]]) {
+    const el = $(sel);
+    if (!el) continue;
+    const o = new ResizeObserver(() => {
+      const w = Math.floor(el.clientWidth);
+      if (w && w !== el._w) { el._w = w; draw(el, w); }
+    });
+    o.observe(el);
+    fsObservers.push(o);
+  }
 }
 
 // the width of a chart label at 11px: CJK characters are about twice as wide as digits and Latin letters

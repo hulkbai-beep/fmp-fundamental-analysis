@@ -74,6 +74,9 @@ saved with `setx` from the Windows user environment. The page alone also shows t
 browsing, not part of the skill's output, so never compute or quote a price range in your answers.
 The home view also shows the S&P 500 earnings & valuation panel from the FactSet tables (see "S&P 500 earnings
 context" below; each page load makes up to 2 API calls for the S&P 500 level), folded once a ticker is analysed.
+That panel alone also turns the calendar-year EPS estimates into S&P 500 levels at FactSet's forward P/Es
+(`price_range.sp500_levels()`): like the share price ranges they are for the user's own browsing, so never
+compute or quote an S&P 500 level at a P/E (EPS x multiple) in your answers.
 A button in the top-right corner switches the page between Chinese (default) and English; the
 translation happens only in the browser, so numbers and `analyze.py` output are unchanged.
 This is for the user's own browsing; when you analyse a stock, still run `scripts/analyze.py`.
@@ -305,7 +308,8 @@ How to present it:
 - The next-12-month and calendar-year EPS, the calendar-year P/Es (at FactSet's close and now) and every
   "P/E now" are **estimates the script works out** from FactSet's close, forward P/E and growth rates (method in
   `references/metrics.md` section 9); only the forward 12-month P/E at FactSet's close is FactSet's own. Say so
-  each time you quote an estimate, with its basis, and never turn them, or any multiple, into an index level.
+  each time you quote an estimate, with its basis, and never turn them, or any multiple, into an index level
+  (only the local page shows such levels, for the user's own browsing).
 - The tables also hold FactSet's bottom-up target and the buy/hold/sell split; the script leaves them out, as v2.0
   shows no price targets or ratings, so do not quote them.
 - The sector rows are only the sectors FactSet's text named that week (a missing sector is not zero), under

@@ -8,7 +8,8 @@ with the price ranges of ui/price_range.py. The chart and the ranges are for the
 part of fa-2.0 or the report. Standard library only.
 
 The home view also shows the S&P 500 earnings & valuation panel from the FactSet Earnings Insight tables
-(/api/factset: scripts/factset.py, plus the S&P 500 level from FMP).
+(/api/factset: scripts/factset.py, plus the S&P 500 level from FMP), with the S&P 500 level at FactSet's forward
+P/Es on each calendar year's EPS estimate (price_range.sp500_levels(); for the page only, like the price ranges).
 
 Usage:
   python ui/server.py              # then open http://127.0.0.1:8765
@@ -122,8 +123,9 @@ def run_analysis(q):
 
 def run_factset(q):
     """(HTTP status, payload) for /api/factset: {"factset": factset.collect()'s view of the FactSet Earnings Insight
-    tables (its "status" says when there are none), "log": what the run wrote to stderr}. Without an FMP key the view
-    has FactSet's own close only (its level_note says why)."""
+    tables (its "status" says when there are none) with "levels" (price_range.sp500_levels()) when it has an issue,
+    "log": what the run wrote to stderr}. Without an FMP key the view has FactSet's own close only (its level_note
+    says why)."""
     log = io.StringIO()
     with _lock, redirect_stderr(log):
         client, note = None, None
@@ -134,6 +136,11 @@ def run_factset(q):
         v = FS.collect(client=client)
         if note and v.get("status") == "ok" and not v.get("level"):
             v["level_note"] = note
+        if v.get("status") == "ok":
+            try:
+                v["levels"] = PR.sp500_levels(v)
+            except Exception:  # the panel shows everything else, and the log says why it has no levels
+                traceback.print_exc()
     return 200, {"factset": v, "log": log.getvalue()}
 
 

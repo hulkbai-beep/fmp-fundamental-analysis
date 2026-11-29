@@ -588,6 +588,8 @@ class Page(unittest.TestCase):
             v = body["factset"]
             self.assertEqual((v["status"], v["source"]["how"]), ("ok", "FACTSET_DIR"))
             self.assertEqual(v["level"]["value"], 5500.0)
+            self.assertEqual(v["levels"]["status"], "ok")          # the S&P 500 levels: the page only
+            self.assertEqual(v["levels"]["level"], 5500.0)
             json.dumps(body)
 
             def no_key(*a, **kw):
@@ -605,6 +607,7 @@ class Page(unittest.TestCase):
                 code, body = server.run_factset({})
             self.assertEqual((code, body["factset"]["status"], body["factset"]["source"]["how"]),
                              (200, "not_found", "FACTSET_DIR"))
+            self.assertNotIn("levels", body["factset"])
 
 
 if __name__ == "__main__":

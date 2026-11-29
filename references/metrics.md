@@ -285,6 +285,13 @@ faster than consumer prices; the gross-margin trend shows whether a company pass
     and the forward P/E.
   - When FMP's closes cover the week before the issue and none equals FactSet's close, the script says so: the
     table's close is then probably an extraction slip, and every estimate rests on it.
+- S&P 500 levels at FactSet's P/Es (the local page's home view only, `ui/price_range.py` `sp500_levels()`; never
+  in the report): level = a calendar year's estimated EPS x a forward 12-month P/E from FactSet (the latest
+  issue's, its 5- and 10-year averages, and the lowest and highest of the tables' issues; equal ones at one decimal
+  share a row), and the reader can add a P/E of their own. A forward P/E is a multiple of the next 12 months'
+  earnings, which at the end of CY1 are CY2's, so CY2 EPS x P/E is roughly the level at the end of CY1 at that
+  P/E, and CY1 EPS x P/E roughly the level at the start of CY1. Arithmetic, not forecasts; the EPS estimates'
+  spread carries over to the levels.
 - Sector figures are only those the issue's text names (the highest and lowest growth and P/E, or big revisions),
   so the sector list changes from week to week.
 
