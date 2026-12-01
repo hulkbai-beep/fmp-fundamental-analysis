@@ -70,19 +70,39 @@ REVENUE_BASIS_GAP = 0.05  # analysts' revenue for the last reported year this fa
 # companies, so they get the general analysis rather than the bank / insurer one.
 FEE_FINANCIAL_INDUSTRIES = ("data & stock exchanges", "financial data", "stock exchanges", "insurance brokers",
                             "insurance - brokers")
+# Industries that hold both fee businesses and lenders: payment networks and processors (Visa, Mastercard, PayPal)
+# and asset managers (BlackRock, Blackstone) beside card lenders (American Express, Capital One) and managers that
+# own an insurer (Apollo, KKR). The balance sheet tells them apart (see company_kind).
+MIXED_FINANCIAL_INDUSTRIES = ("credit services", "asset management")
+FEE_MAX_INTEREST_INCOME = 0.15  # interest income / revenue at most this ...
+FEE_MAX_LIABILITIES = 0.90      # ... and total liabilities / total assets under this: a fee business, not a lender
+LENDER_MIN_INTEREST_INCOME = 0.15  # interest income / revenue at least this: lending is a business of the company
+# Industrial companies with a captive finance arm (vehicle and equipment loans and leases). The arm's borrowing is
+# in the consolidated debt, so net debt, the EV multiples, the DCF and Altman Z mix a lender into an industrial
+# company. FMP's fields cannot tell these companies apart, so they are listed by ticker.
+CAPTIVE_FINANCE = frozenset({"F", "GM", "TM", "HMC", "DE", "CAT", "CNH", "PCAR", "HOG"})
+# Line items a company never reports as exactly 0 when it reports them in other years: FMP fills a field it could
+# not read with 0, so such a 0 is treated as missing (data_quality.suspect_zeros lists them).
+SUSPECT_ZERO_FIELDS = ("revenue", "net_income", "eps", "shares", "ocf", "total_assets", "total_liabilities", "equity",
+                       "current_assets", "current_liabilities", "retained_earnings")
 
 
 # ============================================================ numeric helpers
 def num(d, *keys):
+    """The first non-zero number among `keys`; 0 only when every one of them that is a number is 0. FMP fills a
+    field it does not have with 0, so a 0 under one name must not hide the figure under another (Realty Income's
+    dividends are 0 in commonDividendsPaid and in full in netDividendsPaid)."""
     if not d:
         return None
+    zero = None
     for k in keys:
         v = d.get(k)
-        if isinstance(v, bool):
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
             continue
-        if isinstance(v, (int, float)) and math.isfinite(v):
+        if v:
             return float(v)
-    return None
+        zero = 0.0
+    return zero
 
 
 def div(a, b):
@@ -128,6 +148,20 @@ def year_key(row):
     return str(row.get("fiscalYear") or row.get("calendarYear") or str(row.get("date", ""))[:4])
 
 
+def lender_revenue(rev, ii, ie):
+    """(revenue net of interest expense, how FMP gives the revenue) for a lender. "gross": the revenue includes a
+    sizeable interest income (FMP gives a bank's revenue as interest income plus other revenue) and there is interest
+    expense to net; "net": the revenue is already below the interest income (FMP gave it net), so it stays; None:
+    not a lender's revenue (no or little interest income), so it stays."""
+    if not rev or not ii or ii <= 0:
+        return rev, None
+    if rev < ii:
+        return rev, "net"
+    if ii >= LENDER_MIN_INTEREST_INCOME * rev and ie and ie > 0 and rev > ie:
+        return rev - ie, "gross"
+    return rev, None
+
+
 def extract(inc, bs, cf):
     """Pull the raw line items we need, tolerating FMP field-name variants."""
     rev = num(inc, "revenue")
@@ -160,8 +194,11 @@ def extract(inc, bs, cf):
     if fcf is None and ocf is not None and capex is not None:
         fcf = ocf - capex
 
+    rev_net, rev_form = lender_revenue(rev, num(inc, "interestIncome"), num(inc, "interestExpense"))
     return {
         "revenue": rev,
+        "revenue_net": rev_net,
+        "revenue_form": rev_form,
         "gross_profit": gp,
         "operating_income": op,
         "ebitda": ebitda,
@@ -170,6 +207,7 @@ def extract(inc, bs, cf):
         "eps": num(inc, "epsDiluted", "epsdiluted", "eps"),
         "shares": num(inc, "weightedAverageShsOutDil", "weightedAverageShsOut"),
         "interest_expense": num(inc, "interestExpense"),
+        "interest_income": num(inc, "interestIncome"),
         "pretax_income": num(inc, "incomeBeforeTax"),
         "tax": num(inc, "incomeTaxExpense"),
         "rnd": num(inc, "researchAndDevelopmentExpenses"),
@@ -237,6 +275,24 @@ def derive(y, p):
     return y
 
 
+def clear_suspect_zeros(periods, reference):
+    """Set to None each SUSPECT_ZERO_FIELDS value that is exactly 0 while the same line item is not 0 in a period of
+    `reference`, and list the fields in the period's "suspect_zeros"."""
+    for y in periods:
+        y["suspect_zeros"] = [k for k in SUSPECT_ZERO_FIELDS
+                              if y.get(k) == 0 and any(r.get(k) for r in reference)]
+        for k in y["suspect_zeros"]:
+            y[k] = None
+
+
+def derive_all(years, ttm=None):
+    """(Re)compute every period's ratios, after its line items changed (conversion, net revenue)."""
+    for i, y in enumerate(years):
+        derive(y, years[i - 1] if i else None)
+    if ttm:
+        derive(ttm, None)
+
+
 def build_years(inc_rows, bs_rows, cf_rows):
     bs_by_date = {r.get("date"): r for r in bs_rows}
     bs_by_fy = {year_key(r): r for r in bs_rows}
@@ -251,14 +307,39 @@ def build_years(inc_rows, bs_rows, cf_rows):
         y["date"], y["fy"], y["label"] = str(d)[:10], fy, f"FY{fy}"
         y["currency"] = inc.get("reportedCurrency")
         years.append(y)
-    for i, y in enumerate(years):
-        derive(y, years[i - 1] if i else None)
+    clear_suspect_zeros(years, years)
+    derive_all(years)
     return years
 
 
-def build_ttm(qi, qc, qb):
-    """TTM figures from the last 4 quarterly income / cash-flow statements and the latest balance sheet."""
-    if len(qi) < 4 or len(qc) < 4 or not qb:
+def interim_span(rows):
+    """How many of the latest interim rows make twelve months, and what they are: (4, "quarters") when the last
+    four are three months apart, (2, "half_years") when the last ones are six months apart (companies that report
+    every six months; FMP lists their half-years as quarters), else (None, None): a missing period or an irregular
+    one, which a sum would turn into more or less than twelve months."""
+    try:
+        ends = [dt.date.fromisoformat(str(r.get("date"))[:10]) for r in rows]
+    except ValueError:
+        return None, None
+    gaps = [(b - a).days for a, b in zip(ends, ends[1:])]
+    if len(gaps) >= 3 and all(80 <= g <= 100 for g in gaps[-3:]):
+        return 4, "quarters"
+    if len(gaps) >= 2 and all(170 <= g <= 195 for g in gaps[-2:]):
+        return 2, "half_years"
+    return None, None
+
+
+def build_ttm(qi, qc, qb, years=()):
+    """TTM figures from the latest interim income and cash-flow statements that add up to twelve months (four
+    quarters or two half-years, see interim_span) and the latest balance sheet; None when they do not. `years`: the
+    fiscal years, for the check of zeros FMP filled in."""
+    n, basis = interim_span(qi)
+    if not n or not qb:
+        return None
+    qi = qi[-n:]
+    cf_by_date = {str(r.get("date"))[:10]: r for r in qc}
+    qc = [cf_by_date.get(str(r.get("date"))[:10]) for r in qi]
+    if None in qc:  # the cash-flow statements must cover the same periods
         return None
 
     def summed(rows):
@@ -273,9 +354,161 @@ def build_ttm(qi, qc, qb):
     inc_sum["weightedAverageShsOutDil"] = num(qi[-1], "weightedAverageShsOutDil", "weightedAverageShsOut")
     inc_sum.pop("weightedAverageShsOut", None)
     t = extract(inc_sum, qb[-1], summed(qc))
+    # a lender's net revenue quarter by quarter: FMP gives some quarters gross and others already net
+    forms = [lender_revenue(num(r, "revenue"), num(r, "interestIncome"), num(r, "interestExpense")) for r in qi]
+    if t["revenue"] and all(f for _, f in forms) and any(f == "gross" for _, f in forms):
+        t["revenue_net"], t["revenue_form"] = sum(v for v, _ in forms), "gross"
+    elif t["revenue_form"] == "gross":
+        t["revenue_net"], t["revenue_form"] = t["revenue"], None
     t["date"] = str(qi[-1].get("date", ""))[:10]
     t["fy"], t["label"], t["currency"] = "TTM", "TTM", qi[-1].get("reportedCurrency")
+    t["ttm_basis"] = basis
+    clear_suspect_zeros([t], list(years))
     return derive(t, None)
+
+
+# ============================================================ company kind, revenue basis and currency
+def company_kind(profile, last):
+    """The company kind, which decides the standard measures that apply (facts.NOT_MEANINGFUL lists the ones that
+    do not). `last`: the latest fiscal year, for the industries that hold both fee businesses and lenders."""
+    sector = (profile.get("sector") or "").strip().lower()
+    industry = (profile.get("industry") or "").lower()
+    if any(w in industry for w in FEE_FINANCIAL_INDUSTRIES):
+        return "fee_financial"  # Altman Z and the current ratio mean little (clearing margin, client money)
+    if any(w in industry for w in MIXED_FINANCIAL_INDUSTRIES):
+        rev, ta, tl = last.get("revenue"), last.get("total_assets"), last.get("total_liabilities")
+        if (rev and rev > 0 and ta and ta > 0 and tl is not None
+                and (last.get("interest_income") or 0) / rev <= FEE_MAX_INTEREST_INCOME and tl / ta < FEE_MAX_LIABILITIES):
+            return "fee_financial"
+        return "financial"
+    if (sector in FINANCIAL_SECTORS or any(w in industry for w in ("bank", "insurance", "capital markets"))
+            or ("reit" in industry and "mortgage" in industry)):  # mortgage REITs lend: treated like banks
+        return "financial"  # gross margin, EV multiples, FCF, DCF and Altman Z mean little
+    if "reit" in industry:  # developers and real-estate services are analysed like other companies
+        return "reit"  # net income understates cash earnings (depreciation)
+    if sector == "utilities" and "independent power" not in industry:
+        return "utility"  # capex above operating cash flow, funded with debt and new shares, is normal
+    return "general"
+
+
+def to_net_revenue(years, ttm):
+    """Financial companies: revenue net of interest expense, as banks and brokers report it and analysts forecast
+    it (FMP's gross revenue roughly doubles a bank's revenue and moves with interest rates). Only for lenders: every
+    fiscal year's revenue is FMP's gross figure or already net (lender_revenue), and at least one is gross; the
+    gross ones are netted, so every period ends up net. A TTM that is not a lender's revenue is then dropped. Returns
+    (ttm, True when the revenue was changed)."""
+    forms = [y.get("revenue_form") for y in years if y.get("revenue")]
+    if not forms or None in forms or "gross" not in forms:
+        return ttm, False
+    if ttm and ttm.get("revenue") and not ttm.get("revenue_form"):
+        ttm = None
+    for y in years + ([ttm] if ttm else []):
+        if y.get("revenue") and y.get("revenue_net") is not None:
+            y["revenue_reported"], y["revenue"] = y["revenue"], y["revenue_net"]
+    derive_all(years, ttm)
+    return ttm, True
+
+
+MONEY_FIELDS = ("revenue", "revenue_net", "revenue_reported", "gross_profit", "operating_income", "ebitda", "ebit", "net_income",
+                "eps", "interest_expense", "interest_income", "pretax_income", "tax", "rnd", "cash", "current_assets",
+                "current_liabilities", "inventory", "total_assets", "total_liabilities", "equity", "debt",
+                "long_term_debt", "retained_earnings", "minority_interest", "goodwill_intangibles", "ocf", "capex",
+                "fcf", "sbc", "buybacks", "dividends", "stock_issued")
+
+
+def convert_periods(periods, frm, rate, to):
+    """Money of the periods reported in `frm` restated in `to` at one rate (today's, so growth stays growth in the
+    reporting currency). Ratios are recomputed by the caller."""
+    for y in periods:
+        if y and y.get("currency") == frm:
+            for k in MONEY_FIELDS:
+                if y.get(k) is not None:
+                    y[k] *= rate
+            y["currency"] = to
+
+
+def _fx_pairs(frm, to):
+    return ((f"{frm}{to}", False), (f"{to}{frm}", True))  # FMP lists some pairs only one way round
+
+
+def fx_quote(client, frm, to):
+    """(rate, date): one unit of `frm` in `to` from FMP's forex quote, or the inverse pair's; (None, None) when FMP
+    has neither (the failure goes to the data notes)."""
+    errors = []
+    for pair, inverse in _fx_pairs(frm, to):
+        try:
+            q = client.get("quote", symbol=pair)
+        except InvalidKey:
+            raise
+        except FMPError as e:
+            errors.append(str(e))
+            continue
+        q = q[0] if isinstance(q, list) and q else q
+        rate = num(q, "price") if isinstance(q, dict) else None
+        if rate and rate > 0:
+            ts = num(q, "timestamp")
+            day = us_eastern(ts / 1000 if ts > 1e12 else ts).date().isoformat() if ts and ts > 0 else None
+            return (1 / rate if inverse else rate), day
+    client.add_error(f"exchange rate {frm}/{to}: " + ("; ".join(errors) or "no quote"))
+    return None, None
+
+
+def fx_history(client, frm, to, start, end):
+    """Daily rates [(date, rate)] of one unit of `frm` in `to`, from the pair or its inverse; [] when FMP has
+    neither."""
+    for pair, inverse in _fx_pairs(frm, to):
+        try:
+            rows = client.prices(pair, start, end)
+        except InvalidKey:
+            raise
+        except FMPError:
+            continue
+        rows = [(d, 1 / v if inverse else v) for d, v in rows if v and v > 0]
+        if rows:
+            return rows
+    return []
+
+
+def fx_adjusted(series, rates, rate_now):
+    """Closes restated for figures converted at today's rate: each close times today's rate over that day's rate,
+    so close / converted figure is the multiple of the day in one currency. Days before the first rate are left
+    out."""
+    days = [d for d, _ in rates]
+    out = []
+    for d, px in series:
+        i = bisect.bisect_right(days, d) - 1
+        if i >= 0 and px:
+            out.append((d, px * rate_now / rates[i][1]))
+    return out
+
+
+def estimates_in(est, last_fy, rate):
+    """The currency of FMP's analyst estimates for a company that reports in another currency than its price:
+    "statements" (the usual case, checked on revenue) or "price". The estimates' revenue for the last reported year
+    (else the next one) is compared with the reported revenue as reported and as converted at `rate`."""
+    rows = sorted((e for e in est or [] if isinstance(e, dict) and num(e, "revenueAvg", "estimatedRevenueAvg")),
+                  key=lambda e: abs((_iso(e.get("date")) - _iso(last_fy["date"])).days) if _iso(e.get("date")) else 10**6)
+    rev = last_fy.get("revenue")
+    if not rows or not rev or rev <= 0 or not _iso(rows[0].get("date")):
+        return "statements"
+    ratio = num(rows[0], "revenueAvg", "estimatedRevenueAvg") / rev
+    if ratio <= 0:
+        return "statements"
+    return "statements" if abs(math.log(ratio)) <= abs(math.log(ratio / rate)) else "price"
+
+
+def _iso(d):
+    try:
+        return dt.date.fromisoformat(str(d)[:10])
+    except ValueError:
+        return None
+
+
+def convert_estimates(est, rate):
+    """FMP's analyst-estimate rows with every money figure (all but the analyst counts) times `rate`."""
+    return [{k: (v * rate if isinstance(v, (int, float)) and not isinstance(v, bool)
+                 and not k.lower().startswith(("numanalyst", "numberanalyst")) else v) for k, v in e.items()}
+            if isinstance(e, dict) else e for e in est]
 
 
 # ============================================================ prices & valuation
@@ -428,9 +661,15 @@ def reverse_dcf(fcf0, gt, r, net_debt, minority, shares, price):
     return (lo + hi) / 2, None
 
 
-def run_dcf(years, basis, cur, args, rev_cagr, sector_kind, r, r_source):
+def run_dcf(years, basis, cur, args, rev_cagr, sector_kind, r, r_source, captive=False, fx_ok=True):
     if sector_kind == "financial":
         return {"skipped": "Financial-sector company: FCF-based DCF is not meaningful (use P/B, ROE, P/E)."}
+    if captive:
+        return {"skipped": "Industrial company with a captive finance arm: its loan book's debt and cash flows sit "
+                           "in the consolidated figures, so an FCF-based DCF is not meaningful."}
+    if not fx_ok:
+        return {"skipped": "Statements and price are in different currencies and FMP has no exchange rate, so no "
+                           "DCF is computed."}
     if args.fcf_base == "avg3":
         fcf0 = mean([y["fcf"] for y in years[-3:]])
         base_label = "average FCF of last 3 fiscal years"
@@ -520,11 +759,25 @@ def peer_requests(client, s):
             (fetch_quote, (client, s), {})]
 
 
-def peer_snapshot(s, prof, inc, bs, cf, quote=None):
+def peer_snapshot(s, prof, inc, bs, cf, quote=None, fx=None):
+    """One peer's row. fx(frm, to) -> rate or None: a peer reporting in another currency than its price is converted
+    at today's rate (no multiples without one). A financial peer's revenue is net of interest expense, as the
+    company's own (to_net_revenue)."""
     prof = prof[0] if isinstance(prof, list) and prof else (prof if isinstance(prof, dict) else None)
     if not prof or not inc:
         return {"symbol": s, "error": "no data (plan restriction or unknown ticker)"}
-    return lfy_snapshot(quote_price(prof, quote), build_years(inc, bs, cf))
+    prof, years = quote_price(prof, quote), build_years(inc, bs, cf)
+    stmt, px = years[-1].get("currency"), prof.get("currency")
+    if stmt and px and stmt != px:
+        rate = fx(stmt, px) if fx else None
+        if not rate:
+            prof = {**prof, "marketCap": None}  # no multiples that would mix two currencies
+        else:
+            convert_periods(years, stmt, rate, px)
+            derive_all(years)
+    if company_kind(prof, years[-1]) == "financial":
+        to_net_revenue(years, None)
+    return lfy_snapshot(prof, years)
 
 
 def fetch_estimates(client, sym):
@@ -674,20 +927,21 @@ def _blend(w, a, b):
 
 
 def forward_bands(years, basis, series, analyst, price, today, cur_shares=None, sector_kind="general",
-                  lookback_years=3):
+                  lookback_years=3, ev_meaningful=True, fx_ok=True):
     """The distributions of the daily forward P/E and forward EV/EBITDA over the last `lookback_years` (statistics
     only, never turned into prices), with today's value on them, and the checks of the multiple histories.
 
     forward is today's point: next-twelve-month EPS and EBITDA, the fiscal year in progress and the one after it
     weighted by the time left in the one in progress (None without estimates for both). band_problem says why
     the forward history can't be trusted (no bands then), trailing_problem the same for every fiscal year's
-    history behind history_compare."""
+    history behind history_compare. ev_meaningful=False (a captive finance arm): no EV band. fx_ok=False (statements
+    and price in two currencies with no exchange rate): no bands, and both problems are "no_fx_rate"."""
     estimates = analyst.get("estimates") or []
     cur, nxt = ([e for e in estimates if not e["ended"]] + [None, None])[:2]
     out = {"lookback_years": lookback_years, "pe_band": None, "ev_band": None, "band_problem": None,
            "trailing_problem": None, "forward": None}
     nd, mi = basis.get("net_debt"), basis.get("minority_interest") or 0.0
-    ev_ok = sector_kind != "financial" and nd is not None and bool(cur_shares)
+    ev_ok = sector_kind != "financial" and ev_meaningful and nd is not None and bool(cur_shares)
     today_iso = today.isoformat()
     # both checked with or without estimates
     start = (today - dt.timedelta(days=round(365.25 * lookback_years))).isoformat()
@@ -696,6 +950,8 @@ def forward_bands(years, basis, series, analyst, price, today, cur_shares=None, 
     first = min((y["date"] for y in years), default=start)
     out["trailing_problem"] = history_problem(years, [(d, px) for d, px in series if d >= first and px], first,
                                               cur_shares)[0]
+    if not fx_ok:
+        out["band_problem"] = out["trailing_problem"] = "no_fx_rate"
     if not (cur and nxt):
         return out
 
@@ -873,15 +1129,27 @@ def analyze(args, page=False):
         # price history starts just before the oldest fiscal year, so it waits for the income statements
         start = (dt.date.fromisoformat(str(inc[0].get("date"))[:10]) - dt.timedelta(days=10)).isoformat()
         f_px = submit(fetch_prices, client, sym, start, today.isoformat())
+        # statements in another currency than the price (ADRs): today's rate and the daily rates since then
+        stmt_ccy, px_ccy = inc[-1].get("reportedCurrency"), profile.get("currency")
+        f_fx = (submit(fx_quote, client, stmt_ccy, px_ccy),
+                submit(fx_history, client, stmt_ccy, px_ccy, start, today.isoformat())) \
+            if stmt_ccy and px_ccy and stmt_ccy != px_ccy else None
         f_peers = [(s, [submit(fn, *a, **kw) for fn, a, kw in peer_requests(client, s)])
                    for s in f_peer_syms.result()]
 
         years = build_years(inc, f_bs.result(), f_cf.result())
-        ttm = build_ttm(*(f.result() for f in f_q)) if f_q else None
+        ttm = build_ttm(*(f.result() for f in f_q), years) if f_q else None
         series = f_px.result()
         est, quote = f_est.result(), f_quote.result()
+        (fx_rate, fx_day), fx_hist = (f_fx[0].result(), f_fx[1].result()) if f_fx else ((None, None), [])
         candles, candles_note = f_bars.result() if f_bars else ([], None)
-        peers = [peer_snapshot(s, *(f.result() for f in fs)) for s, fs in f_peers]
+        peer_rates = {}
+
+        def peer_fx(frm, to):
+            if (frm, to) not in peer_rates:
+                peer_rates[frm, to] = fx_quote(client, frm, to)[0]
+            return peer_rates[frm, to]
+        peers = [peer_snapshot(s, *(f.result() for f in fs), fx=peer_fx) for s, fs in f_peers]
         market_res = {k: f.result() for k, f in f_market.items()}
     except BaseException:
         for f in futures:
@@ -896,26 +1164,36 @@ def analyze(args, page=False):
 
     if ttm and ttm["date"] <= years[-1]["date"]:
         ttm = None  # latest quarter is the fiscal year end; annual data is already current
-    basis = ttm or years[-1]
 
-    # The company kind decides which standard measures apply (facts.NOT_MEANINGFUL lists the ones that do not).
-    sector = (profile.get("sector") or "").strip().lower()
-    industry = (profile.get("industry") or "").lower()
-    sector_kind = "general"
-    if any(w in industry for w in FEE_FINANCIAL_INDUSTRIES):
-        sector_kind = "fee_financial"  # Altman Z and the current ratio mean little (clearing margin, client money)
-    elif (sector in FINANCIAL_SECTORS or any(w in industry for w in ("bank", "insurance", "capital markets"))
-          or ("reit" in industry and "mortgage" in industry)):  # mortgage REITs lend: treated like banks
-        sector_kind = "financial"  # gross margin, EV multiples, FCF, DCF and Altman Z mean little
-    elif "reit" in industry:  # developers and real-estate services are analysed like other companies
-        sector_kind = "reit"  # net income understates cash earnings (depreciation)
-    elif sector == "utilities" and "independent power" not in industry:
-        sector_kind = "utility"  # capex above operating cash flow, funded with debt and new shares, is normal
+    # Statements in another currency than the price: every amount is restated in the price currency at today's
+    # rate (growth stays growth in the reporting currency), the analysts' figures too, and the closes behind the
+    # multiple history are restated so that each day's multiple uses that day's rate. Without a rate nothing that
+    # mixes the two currencies is computed.
+    fx, fx_ok, series_val = None, True, series
+    if f_fx:
+        fx = {"from": stmt_ccy, "to": px_ccy, "rate": fx_rate, "date": fx_day, "history": bool(fx_hist)}
+        if fx_rate:
+            if isinstance(est, list) and estimates_in(est, years[-1], fx_rate) == "statements":
+                est = convert_estimates(est, fx_rate)
+            convert_periods(years + [ttm], stmt_ccy, fx_rate, px_ccy)
+            derive_all(years, ttm)
+            series_val = fx_adjusted(series, fx_hist, fx_rate) if fx_hist else series
+        else:
+            fx_ok = False
+
+    sector_kind = company_kind(profile, years[-1])
+    revenue_net = False
+    if sector_kind == "financial":
+        ttm, revenue_net = to_net_revenue(years, ttm)
+    captive = sym in CAPTIVE_FINANCE
+    basis = ttm or years[-1]
 
     price, mcap = num(profile, "price"), num(profile, "marketCap", "mktCap")
     current = multiples(price, mcap, basis)
+    if not fx_ok:  # the multiples and yields would divide dollars by another currency
+        current = {k: (v if k in ("price", "market_cap") else None) for k, v in current.items()}
 
-    hist = valuation_history(years, series)
+    hist = valuation_history(years, series_val) if fx_ok else []
     hist_cmp = compare_to_history(current, hist)
 
     market, capm = None, None
@@ -944,21 +1222,26 @@ def analyze(args, page=False):
     cg = {k: cagr(years[0][k], years[-1][k], n) for k in
           ("revenue", "gross_profit", "operating_income", "net_income", "eps", "fcf", "shares")}
 
-    analyst = analyst_view(est, years[-1], price, today.isoformat())
+    analyst = analyst_view(est, years[-1], price if fx_ok else None, today.isoformat())
     # the date the price belongs to when there is no quote time: the last close of the past year
     year = [d for d, px in series if d >= (today - dt.timedelta(days=365)).isoformat() and px]
     result = {
         "symbol": sym, "as_of": today.isoformat(), "price_time": price_time,
         "last_close": year[-1] if len(year) >= 2 else None, "profile": profile,
         "generated_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
-        "sector_kind": sector_kind,
+        "method_version": F.METHOD_VERSION,
+        "sector_kind": sector_kind, "captive_finance": captive,
+        "revenue_basis": "net_of_interest_expense" if revenue_net else "reported", "fx": fx,
+        "suspect_zeros": [{"period": y["label"], "field": k} for y in years + ([ttm] if ttm else [])
+                          for k in y.get("suspect_zeros") or []],
         "years": years, "ttm": ttm, "basis": basis, "current": current, "cagr": cg,
         "valuation_history": hist, "history_compare": hist_cmp,
-        "piotroski": piotroski(years), "altman": altman(years[-1], mcap),
-        "dcf": run_dcf(years, basis, current, args, cg["revenue"], sector_kind, rate, rate_src),
+        "piotroski": piotroski(years), "altman": altman(years[-1], mcap if fx_ok else None),
+        "dcf": run_dcf(years, basis, current, args, cg["revenue"], sector_kind, rate, rate_src, captive=captive,
+                       fx_ok=fx_ok),
         "analyst": analyst,
-        "forward_bands": forward_bands(years, basis, series, analyst, price, today, div(mcap, price),
-                                       sector_kind=sector_kind),
+        "forward_bands": forward_bands(years, basis, series_val, analyst, price, today, div(mcap, price),
+                                       sector_kind=sector_kind, ev_meaningful=not captive, fx_ok=fx_ok),
         "peers": peers, "market": market,
         "meta": {"network_calls": client.stats["network_calls"], "cache_hits": client.stats["cache_hits"],
                  "restricted": sorted(client.restricted), "errors": sorted(client.errors),

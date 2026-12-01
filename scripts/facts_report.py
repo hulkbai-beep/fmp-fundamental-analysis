@@ -20,14 +20,21 @@ import statistics
 # Company types other than "general" (company.kind), and the measures named in company.not_meaningful.
 KINDS = {
     "financial": "Financial company",
-    "fee_financial": ("Fee-based financial company (exchange, data provider or insurance broker), analysed like "
-                      "other companies; clearing margin and client money sit on its balance sheet"),
+    "fee_financial": ("Fee-based financial company (exchange, data provider, insurance broker, payment network or "
+                      "asset manager), analysed like other companies; clearing margin and client money may sit on "
+                      "its balance sheet"),
     "reit": "REIT; net income is after property depreciation",
     "utility": "Regulated utility, capital-heavy",
 }
 MEASURES = {"gross_margin": "gross margin", "ev_ebitda": "EV/EBITDA", "ev_sales": "EV / sales",
             "fcf": "free cash flow", "dcf": "DCF", "altman": "Altman Z", "current_ratio": "current ratio",
-            "pe": "P/E"}
+            "pe": "P/E", "quick_ratio": "quick ratio", "interest_coverage": "interest coverage",
+            "net_debt": "net debt", "net_debt_to_ebitda": "net debt / EBITDA", "debt_to_equity": "debt / equity",
+            "enterprise_value": "enterprise value", "roic": "ROIC", "piotroski": "Piotroski F-score"}
+CAPTIVE_NOTE = ("**Captive finance arm:** the company lends to its customers and dealers (vehicle or equipment loans "
+                "and leases), and that lender's borrowing is in the consolidated debt.")
+REVENUE_NET_NOTE = ("Revenue is net of interest expense (FMP's revenue, which includes interest income, less interest "
+                    "expense), as banks report it and analysts forecast it; margins, growth and P/S use it.")
 PIOTROSKI_TESTS = {
     "roa_positive": "ROA > 0", "ocf_positive": "Operating cash flow > 0", "roa_improved": "ROA improved",
     "ocf_above_net_income": "Cash flow > net income (accruals)", "leverage_fell": "Long-term leverage fell",
@@ -40,11 +47,18 @@ HISTORY_PROBLEMS = {
                     "split the statements do not reflect, an ADR ratio or several share classes)"),
     "price_jump": ("The price history has a one-day fall of more than 50% or rise of more than 100% (possibly a "
                    "stock split the prices do not reflect)"),
+    "no_fx_rate": ("The statements are in another currency than the price and FMP has no exchange rate, so the "
+                   "multiples would mix two currencies"),
 }
 GROWTH_SOURCES = {"user": "user input", "revenue_cagr_clamped_0_15": "historical revenue CAGR, clamped to 0-15%",
                   "default_5pct": "default (no usable revenue history)"}
 DCF_SKIPS = {
     "skipped_financial": "Financial-sector company: an FCF-based DCF is not meaningful, so none is computed.",
+    "skipped_captive_finance": ("Industrial company with a captive finance arm: its loan book's debt and cash flows "
+                                "are in the consolidated figures, so an FCF-based DCF is not meaningful and none is "
+                                "computed."),
+    "no_fx_rate": ("The statements are in another currency than the price and FMP has no exchange rate, so no DCF is "
+                   "computed."),
     "fcf_not_positive": "Starting FCF is not positive; DCF not applicable.",
     "invalid_inputs": "DCF inputs invalid (discount rate must exceed terminal growth).",
 }
@@ -175,16 +189,23 @@ def header(f):
     fys, ccy = per.get("fiscal_years") or [], c.get("statement_currency") or px.get("currency")
     span = "n/a" if not fys else txt(fys[0]) if len(fys) == 1 else f"{txt(fys[0])}-{txt(fys[-1])}"
     ttm = f.get("ttm")
+    fx = get(f, "data_quality", "fx")
+    halves = " (two half-years)" if per.get("ttm_basis") == "half_years" else ""
     out.append(f"\nData basis: annual {span}" + (f" in {ccy}" if ccy else "") +
-               (f" + TTM to {txt(ttm.get('end'))}" if ttm else " (TTM unavailable: using last fiscal year)") +
+               (f", converted from {fx.get('from')}" if fx else "") +
+               (f" + TTM to {txt(ttm.get('end'))}{halves}" if ttm else " (TTM unavailable: using last fiscal year)") +
                f". Valuation uses {per.get('valuation_basis') or 'n/a'} figures. As of {f.get('as_of') or 'n/a'}.")
     kind = c.get("kind") or "general"
+    names = [MEASURES.get(k, k) for k in c.get("not_meaningful") or []]
     if kind != "general":
         line = f"**Company type:** {KINDS.get(kind, kind)}."
-        names = [MEASURES.get(k, k) for k in c.get("not_meaningful") or []]
+        if c.get("revenue_basis") == "net_of_interest_expense":
+            line += " " + REVENUE_NET_NOTE
         if names:
             line += f" Not meaningful for this type of company: {', '.join(names)}."
         out.append("\n" + line)
+    elif c.get("captive_finance"):
+        out.append("\n" + CAPTIVE_NOTE + (f" Not meaningful for this company: {', '.join(names)}." if names else ""))
     return out
 
 
@@ -602,10 +623,24 @@ def data_notes(f, calls):
         missing = "Treasury yields" + (" and US equity risk premium" if get(rates, "equity_risk_premium") is None
                                        else "")
         out.append(f"- {missing} unavailable" + (": DCF used the fixed default discount rate." if fixed else "."))
+    fx = dq.get("fx")
+    if fx:
+        out.append(f"- Statements are reported in {fx.get('from')}; every amount (statements, TTM, analysts' "
+                   f"figures) is converted to {fx.get('to')} at today's rate, {fx.get('rate'):.6g} {fx.get('to')} per "
+                   f"{fx.get('from')} ({txt(fx.get('date'))}, FMP forex), so growth rates are in {fx.get('from')}. "
+                   + ("The multiple history uses each day's rate." if fx.get("history") else
+                      "FMP had no daily rates: the multiple history uses today's rate too."))
     cm = dq.get("currency_mismatch")
-    if cm:
+    if cm and get(f, "method_version") == "2.0.0":
         out.append(f"- Statements are in {cm.get('statements')} and the price in {cm.get('price')}: the multiples and "
                    f"yields mix the two currencies, and the DCF value per share is in {cm.get('statements')}.")
+    elif cm:
+        out.append(f"- Statements are in {cm.get('statements')} and the price in {cm.get('price')}, and FMP has no "
+                   f"exchange rate: the multiples, yields, multiple history, DCF and Altman Z are not computed.")
+    zeros = dq.get("suspect_zeros") or []
+    if zeros:
+        out.append("- FMP gives 0 for " + ", ".join(f"{z.get('field')} ({z.get('period')})" for z in zeros) +
+                   " while other periods are not 0: treated as missing.")
     if dq.get("restricted"):
         out.append(f"- Skipped (not in your FMP plan): {', '.join(one_line(r) for r in dq['restricted'])}")
     for e in dict.fromkeys(one_line(e) for e in dq.get("errors") or []):

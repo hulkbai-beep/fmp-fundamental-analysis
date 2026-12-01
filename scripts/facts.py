@@ -18,10 +18,14 @@ other modules: the decision engine loads this file by path.
 Conventions:
   per-period data   column arrays aligned with "period", oldest first; `ttm` holds the same keys for one period
   numbers           full precision; fractions are decimals (0.25 = 25%); money in the statement currency,
-                    per-share DCF values and prices in the price currency
+                    per-share DCF values and prices in the price currency (statements reported in another currency
+                    are converted to the price currency: data_quality.fx)
   null              missing; the block's "status" is "ok" or a code saying why not (codes only, never sentences)
   versions          "contract" stays the version key; 2.x only adds fields, renaming or removing one is fa-3.0;
-                    method_version moves when a formula or a data check changes
+                    method_version moves when a formula or a data check changes (2.1.0: currency conversion,
+                    half-year TTM, fee-based credit services and asset managers, FMP's filled-in zeros, banks' net
+                    revenue and more measures not meaningful for lenders, captive finance arms). A result saved by
+                    v1.x keeps 2.0.0, the methods its numbers were computed with.
 
 contracts/fa-2.0.schema.json describes every field; tests/test_facts.py checks the shape, the absence of
 judgement words, and that results saved by earlier versions convert to the same documents as before.
@@ -35,7 +39,9 @@ import sys
 from pathlib import Path
 
 FACTS = "fa-2.0"
-METHOD_VERSION = "2.0.0"
+METHOD_VERSION = "2.1.0"
+# Results saved by v1.x carry no method_version: their numbers were computed with the 2.0.0 methods.
+LEGACY_METHOD_VERSION = "2.0.0"
 
 # statement line items per period: (fa-2.0 name, analyze.py name)
 STATEMENT_FIELDS = (
@@ -65,20 +71,29 @@ ESTIMATE_FIELDS = (("fy", "fy"), ("date", "date"), ("ended", "ended"), ("analyst
                    ("revenue_avg", "revenue_avg"), ("revenue_growth", "revenue_growth"),
                    ("ebitda_avg", "ebitda_avg"), ("pe_on_fy_eps", "forward_pe"))
 BAND_STATS = ("p10", "p25", "median", "p75", "p90", "n")
-HISTORY_PROBLEMS = ("share_basis", "price_jump")
+HISTORY_PROBLEMS = ("share_basis", "price_jump", "no_fx_rate")
 PEER_FIELDS = ("market_cap", "pe", "ev_ebitda", "ps", "p_fcf", "revenue_yoy", "gross_margin", "operating_margin",
                "roe", "roic", "net_debt_to_ebitda")
 
 # Metrics that mean little for each company kind (analyze.py sets company.kind; facts_report.py names these in its
 # "Company type" note); their values are still given.
 NOT_MEANINGFUL = {
-    "financial": ["gross_margin", "ev_ebitda", "ev_sales", "fcf", "dcf", "altman"],
+    # a lender's debt is its raw material and its cash a deposit float: no working capital, net debt or EV
+    "financial": ["gross_margin", "ev_ebitda", "ev_sales", "fcf", "dcf", "altman", "current_ratio", "quick_ratio",
+                  "interest_coverage", "net_debt", "net_debt_to_ebitda", "debt_to_equity", "enterprise_value", "roic",
+                  "piotroski"],
     "fee_financial": ["altman", "current_ratio"],
     "reit": ["pe", "altman"],
     "utility": ["altman"],
 }
+# what method 2.0.0 listed (results saved by v1.x keep it, so they convert to the documents they gave)
+NOT_MEANINGFUL_2_0 = {**NOT_MEANINGFUL, "financial": NOT_MEANINGFUL["financial"][:6]}
+# an industrial company with a captive finance arm (company.captive_finance): the arm's loan book is in the debt
+CAPTIVE_NOT_MEANINGFUL = ["net_debt", "net_debt_to_ebitda", "debt_to_equity", "interest_coverage", "enterprise_value",
+                          "ev_ebitda", "ev_sales", "dcf", "altman"]
 # analyze.py's English texts -> codes (needed for files saved before these codes existed)
-DCF_SKIPS = (("Financial-sector", "skipped_financial"), ("not positive", "fcf_not_positive"),
+DCF_SKIPS = (("Financial-sector", "skipped_financial"), ("captive finance", "skipped_captive_finance"),
+             ("no exchange rate", "no_fx_rate"), ("not positive", "fcf_not_positive"),
              ("inputs invalid", "invalid_inputs"))
 PIOTROSKI_TESTS = {
     "ROA > 0": "roa_positive", "Operating cash flow > 0": "ocf_positive", "ROA improved": "roa_improved",
@@ -157,11 +172,38 @@ def statements_through(r):
 
 
 # ---------------------------------------------------------------------------- blocks
+def _method_version(r):
+    return r.get("method_version") or LEGACY_METHOD_VERSION
+
+
+def not_meaningful(r):
+    """company.not_meaningful: the measures that mean little for the company's kind, and for a captive finance
+    arm."""
+    kind = r.get("sector_kind") or "general"
+    table = NOT_MEANINGFUL_2_0 if _method_version(r) == LEGACY_METHOD_VERSION else NOT_MEANINGFUL
+    out = list(table.get(kind, []))
+    if r.get("captive_finance"):
+        out += [m for m in CAPTIVE_NOT_MEANINGFUL if m not in out]
+    return out
+
+
+def _no_fx_rate(r):
+    """Statements and price in two currencies, and no exchange rate: nothing that mixes them is given."""
+    fx = r.get("fx")
+    return bool(fx) and _num(fx.get("rate")) is None
+
+
+def _ev_not_applicable(r):
+    return (r.get("sector_kind") or "general") == "financial" or bool(r.get("captive_finance")) or _no_fx_rate(r)
+
+
 def _company(r):
     p, c, years = r.get("profile") or {}, r.get("current") or {}, r.get("years") or []
     kind = r.get("sector_kind") or "general"
     return {"name": p.get("companyName"), "exchange": p.get("exchange"), "sector": p.get("sector"),
-            "industry": p.get("industry"), "kind": kind, "not_meaningful": list(NOT_MEANINGFUL.get(kind, [])),
+            "industry": p.get("industry"), "kind": kind, "not_meaningful": not_meaningful(r),
+            "captive_finance": bool(r.get("captive_finance")),
+            "revenue_basis": r.get("revenue_basis") or "reported",
             "statement_currency": years[-1].get("currency") if years else None, "beta": _num(p.get("beta")),
             "market_cap": _num(c.get("market_cap")), "enterprise_value": _num(c.get("enterprise_value")),
             "is_etf": bool(p.get("isEtf")), "is_adr": bool(p.get("isAdr"))}
@@ -211,6 +253,9 @@ def _forward(r):
            "ntm": None}
     for i, e in enumerate(est[:2], 1):
         out[f"fy{i}"], out[f"pe_fy{i}"] = e.get("fy"), _num(e.get("forward_pe"))
+    if _no_fx_rate(r):  # the estimates are in the statement currency, the price in another
+        out["pe_fy1"] = out["pe_fy2"] = None
+        price = None
     if now:
         eps, ebitda = _num(now.get("eps")), _num(now.get("ebitda"))
         out["ntm"] = {"eps": eps, "eps_low": _num(now.get("eps_low")), "eps_high": _num(now.get("eps_high")),
@@ -220,7 +265,7 @@ def _forward(r):
         # minority interest of the valuation basis period
         basis, mcap = r.get("basis") or {}, _num(cur.get("market_cap"))
         shares, nd = _div(mcap, price), _num(basis.get("net_debt"))
-        if (r.get("sector_kind") or "general") != "financial" and nd is not None and shares:
+        if not _ev_not_applicable(r) and nd is not None and shares and price:
             out["ev_ebitda_ntm"] = _pos_div(price * shares + nd + (_num(basis.get("minority_interest")) or 0.0), ebitda)
     return out
 
@@ -255,7 +300,7 @@ def _forward_band(r):
         shares = _div(_num(cur.get("market_cap")), _num(cur.get("price")))
         ebitda = _num((_forward(r).get("ntm") or {}).get("ebitda"))
         pe_why = "short_history"
-        ev_why = ("not_applicable" if (r.get("sector_kind") or "general") == "financial"
+        ev_why = ("not_applicable" if _ev_not_applicable(r)
                   or _num(basis.get("net_debt")) is None or not shares else
                   "ebitda_not_positive" if not ebitda or ebitda <= 0 else "short_history")
     return {"status": status, "lookback_years": _int(pr.get("lookback_years")), "from": _day(first.get("from")),
@@ -377,14 +422,13 @@ def _dcf(r):
 
 
 def _models(r):
-    kind = r.get("sector_kind") or "general"
     pio = r.get("piotroski")
     piotroski = None if not pio else {
         "fy": pio.get("year"), "score": _int(pio.get("score")), "out_of": _int(pio.get("out_of")),
         "tests": [{"id": PIOTROSKI_TESTS.get(t.get("test")) or _code(t.get("test")), "pass": t.get("pass")}
                   for t in pio.get("tests") or []]}
     alt = r.get("altman")
-    altman = {"status": "unavailable" if not alt else ("ok" if kind == "general" else "not_meaningful"),
+    altman = {"status": "unavailable" if not alt else ("not_meaningful" if "altman" in not_meaningful(r) else "ok"),
               "fy": (alt or {}).get("year"), "z": _num((alt or {}).get("z")), "z_zone": (alt or {}).get("z_zone"),
               "z2": _num((alt or {}).get("z_double_prime")), "z2_zone": (alt or {}).get("z2_zone")}
     dcf, reverse = _dcf(r)
@@ -417,12 +461,28 @@ def _peers(r):
     return out or None
 
 
+# analyze.py's line-item names that differ in fa-2.0 (data_quality.suspect_zeros)
+FIELD_NAMES = {"eps": "eps_diluted", "shares": "shares_diluted"}
+
+
+def _fx(r):
+    """The exchange rate the statements were converted at; null when they were not (same currency, or no rate)."""
+    fx = r.get("fx") or {}
+    if _num(fx.get("rate")) is None:
+        return None
+    return {"from": fx.get("from"), "to": fx.get("to"), "rate": _num(fx["rate"]), "date": _day(fx.get("date")),
+            "history": bool(fx.get("history"))}
+
+
 def _data_quality(r):
     years, meta = r.get("years") or [], r.get("meta") or {}
     stmt = years[-1].get("currency") if years else None
     px = (r.get("profile") or {}).get("currency")
     return {"fiscal_years": len(years), "ttm": bool(r.get("ttm")),
             "currency_mismatch": {"statements": stmt, "price": px} if stmt and px and stmt != px else None,
+            "fx": _fx(r),
+            "suspect_zeros": [{"period": z.get("period"), "field": FIELD_NAMES.get(z.get("field"), z.get("field"))}
+                              for z in r.get("suspect_zeros") or []],
             "restricted": sorted(meta.get("restricted") or []), "errors": sorted(meta.get("errors") or []),
             "route": (meta.get("connection") or {}).get("route")}
 
@@ -447,7 +507,7 @@ def build(r):
     cur, p = r.get("current") or {}, r.get("profile") or {}
     return {
         "contract": FACTS,
-        "method_version": METHOD_VERSION,
+        "method_version": _method_version(r),
         "ticker": r.get("symbol"),
         "generated_at": r.get("generated_at") or _day(r.get("as_of")),
         "as_of": day,
@@ -459,6 +519,8 @@ def build(r):
         "company": _company(r),
         "periods": {"fiscal_years": [y.get("label") for y in years],
                     "ttm_through": _day((r.get("ttm") or {}).get("date")),
+                    # v1.x summed four quarters
+                    "ttm_basis": ((r.get("ttm") or {}).get("ttm_basis") or "quarters") if r.get("ttm") else None,
                     "valuation_basis": (r.get("basis") or {}).get("label")},
         "statements": _statements(years),
         "metrics": _metrics(years),

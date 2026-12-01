@@ -240,7 +240,7 @@ python scripts/analyze.py AAPL
 Mac 上用 `python3 scripts/analyze.py AAPL`。
 
 报告输出到屏幕（stdout，markdown 格式），提示信息输出到 stderr。报告按顺序包括（标题是英文，网页上会翻译）：
-- `# TICKER - Name`，一行板块 / 行业、交易所、股价、市值、Beta，一行「Data basis」（哪几个财年、报表币种、有没有 TTM、估值用哪一期、数据日期），金融公司、收费型金融公司、REIT 和公用事业还有一条「Company type」说明，列出对这类公司没有意义的指标
+- `# TICKER - Name`，一行板块 / 行业、交易所、股价、市值、Beta，一行「Data basis」（哪几个财年、报表币种、有没有 TTM、估值用哪一期、数据日期；财报是外币的 ADR 会注明由哪种币种按汇率换算，半年报公司的 TTM 注明是两个半年），金融公司、收费型金融公司、REIT 和公用事业还有一条「Company type」说明，列出对这类公司没有意义的指标；有自有金融子公司的工业企业（福特、通用、丰田、迪尔、卡特彼勒等）有一条「Captive finance arm」说明
 - `## 1. Growth`（增长）、`## 2. Profitability & returns`（盈利能力和回报率）、`## 3. Balance sheet & liquidity`（资产负债和流动性）、`## 4. Cash flow quality & capital allocation`（现金流质量和资本配置）
 - `## 5. Valuation`（估值：当前倍数与历年财年末对比、EV 和各种收益率）、`## 6. Forward multiples`（前瞻倍数及其 3 年分布）、`## 7. Industry & sector P/E`（行业和板块 P/E）、`## 8. Quality scores`（质量评分：Piotroski、Altman）、`## 9. DCF`（含敏感性表和反向 DCF）、`## 10. Analyst consensus`（分析师一致预期）
 - `## 11. Peer comparison`（同行对比，只在有同行时出现）、`Rates & macro backdrop`（利率和宏观背景，只在加 `--macro` 时出现，编号接在最后一节之后）和 `## Data notes`（数据说明）
@@ -363,7 +363,7 @@ python scripts/fmp_client.py clear-cache
 | Mac 上连 FMP 官方服务器报 `CERTIFICATE_VERIFY_FAILED` | 从 python.org 下载安装的 Python 默认不带证书。打开「应用程序 → Python 3.x」，双击 `Install Certificates.command` 运行一次 |
 | 网页首页显示「没有找到 FactSet 数据表」，或 `factset.py` 打印 `No FactSet tables found` | 两张表不在脚本查找的位置。设了 `FACTSET_DIR` 时只找那个文件夹：改成放表的文件夹，或者删掉它；没设时，把表拷进运行脚本或网页的那份目录的 `data/factset`（见「其他可选环境变量」）。改了环境变量要重开终端、重启网页 |
 | 网页打不开 / 端口被占用 | 确认 `server.py` 还在运行，或换个端口：`--port 9000` |
-| 金融或 REIT 公司的某些指标显示 n/a 或没有意义 | 这是正常的：银行、保险不适用毛利率、EV 倍数和 DCF。报告里的「Company type」说明会列出不适用的指标 |
+| 金融或 REIT 公司的某些指标显示 n/a 或没有意义 | 这是正常的：银行、保险不适用毛利率、EV 倍数、净债务、利息保障倍数和 DCF，银行的营收按扣除利息支出后的净额计。报告里的「Company type」说明会列出不适用的指标 |
 | DCF 折现率显示 `fixed default` | 国债或股权风险溢价接口没拿到数据，这次用了固定 9%。运行 `fmp_client.py check` 看是哪个接口有问题 |
 | 行业对比里行业那一行是 n/a | FMP 在该交易所没有这个行业的汇总数据；板块那一行和同行对比仍然可以对照 |
 | 行业 P/E 显示 `negative` | 这个行业整体是亏损的（汇总 P/E 小于 0），没有行业 P/E 可以对比 |

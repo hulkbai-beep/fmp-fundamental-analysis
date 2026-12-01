@@ -14,6 +14,9 @@ Scenarios:
   QTRS  a growing company with quarterly statements, so the valuation uses trailing-twelve-month figures
   ADJE  a software company whose analysts forecast adjusted EPS and EBITDA, well above the reported figures
   REIT  an industrial REIT: high payout, leverage and share issuance, EBITDA-based interest cover
+  ADRX  an ADR whose statements and analyst estimates are in JPY while the price is in USD (FMP forex has JPYUSD)
+  HALF  a company that reports every six months: FMP lists its half-years as quarters
+  LEND  a bank whose FMP revenue is gross (interest income plus other revenue), with interest expense to net
 """
 from __future__ import annotations
 
@@ -201,7 +204,75 @@ def _scenarios():
             "QTRS": qtrs, "ADJE": adje, "REIT": reit}
 
 
+def _in_currency(c, rate, currency):
+    """The scenario with its statements and analyst estimates in `currency` (each USD amount / rate); the price stays
+    in USD. Share counts and analyst counts are not money."""
+    keep = {"date", "fiscalYear", "reportedCurrency", "period", "weightedAverageShsOutDil", "symbol", "numAnalystsEps"}
+
+    def conv(rows):
+        return [{k: (v / rate if k not in keep and isinstance(v, (int, float)) else v) for k, v in r.items()}
+                for r in rows]
+    c = dict(c, inc=conv(c["inc"]), bs=conv(c["bs"]), cf=conv(c["cf"]), est=conv(c["est"]))
+    for r in c["inc"]:
+        r["reportedCurrency"] = currency
+    return c
+
+
+def _halves(inc, bs, cf):
+    """Four half-years (FMP lists them as quarters Q2 / Q4): H2 of the year before the last fiscal year, H1 and H2 of
+    the last one and H1 of the year after it, each half of that fiscal year's flows (the year after: the last year's
+    flows x 1.1); the balance sheet at the latest half-year end."""
+    by_fy = {int(r["fiscalYear"]): (r, f) for r, f in zip(inc, cf)}
+    out_i, out_c = [], []
+    for fy, month in ((LAST_FY - 1, 12), (LAST_FY, 6), (LAST_FY, 12), (LAST_FY + 1, 6)):
+        r, f = by_fy.get(fy, by_fy[LAST_FY])
+        x = 1.1 if fy > LAST_FY else 1.0
+        meta = {"date": dt.date(fy, month, 30 if month == 6 else 31).isoformat(), "fiscalYear": str(fy),
+                "period": "Q2" if month == 6 else "Q4"}
+        out_i.append({**meta, "reportedCurrency": r["reportedCurrency"],
+                      "weightedAverageShsOutDil": r["weightedAverageShsOutDil"],
+                      **{k: v * x / 2 for k, v in r.items() if isinstance(v, float) and k != "weightedAverageShsOutDil"}})
+        out_c.append({**meta, **{k: v * x / 2 for k, v in f.items() if isinstance(v, float)}})
+    qb = [dict(bs[-1], date=out_i[-1]["date"], fiscalYear=str(LAST_FY + 1), period="Q2")]
+    return {"income-statement": out_i, "cash-flow-statement": out_c, "balance-sheet-statement": qb}
+
+
+def _more_scenarios():
+    g = [1.0, 1.08, 1.17, 1.26, 1.36]
+    adrx = _in_currency(_company(
+        "ADRX", revenue=[30e9 * x for x in g], gm=[0.40] * 5, om=[0.12, 0.12, 0.13, 0.13, 0.14],
+        shares=[1.5e9] * 5, cash=[6e9] * 5, debt=[9e9] * 5, sbc_pct=0.005, fcf_ratio=[1.0] * 5, interest=[0.2e9] * 5,
+        eps_growth_est=[0.08, 0.07, 0.07], rev_growth_est=[0.06, 0.05, 0.05], multiple_now=13.0, multiple_mid=14.0,
+        sector="Consumer Cyclical", industry="Auto - Parts", beta=0.9), JPYUSD[0], "JPY")
+    half = _company("HALF", revenue=[12e9 * x for x in g], gm=[0.55] * 5, om=[0.20] * 5, shares=[0.8e9] * 5,
+                    cash=[2e9] * 5, debt=[5e9] * 5, sbc_pct=0.01, fcf_ratio=[1.0] * 5, interest=[0.2e9] * 5,
+                    eps_growth_est=[0.07, 0.07, 0.06], rev_growth_est=[0.05, 0.05, 0.05], multiple_now=15.0,
+                    multiple_mid=16.0, sector="Basic Materials", industry="Industrial Materials")
+    half["quarters"] = _halves(half["inc"], half["bs"], half["cf"])
+    b = [1.0, 1.05, 1.10, 1.16, 1.21]
+    lend = _company("LEND", revenue=[20e9 * x for x in b], gm=[1.0] * 5, om=[0.45] * 5, shares=[0.5e9] * 5,
+                    cash=[60e9] * 5, debt=[80e9] * 5, sbc_pct=0.01, fcf_ratio=[1.0] * 5,
+                    interest=[6e9 * x for x in b], eps_growth_est=[0.05, 0.06, 0.06], rev_growth_est=[0.04, 0.04, 0.04],
+                    multiple_now=11.0, multiple_mid=12.0, sector="Financial Services", industry="Banks - Diversified",
+                    equity_ratio=0.10, asset_turn=15.0)
+    for r in lend["inc"]:  # FMP's revenue of a bank: interest income (65%) plus other revenue
+        r["interestIncome"] = r["revenue"] * 0.65
+    return {"ADRX": adrx, "HALF": half, "LEND": lend}
+
+
+def _fx_history():
+    """JPYUSD: 0.0080 at the start of the price history, falling in a straight line to 0.0065 today (weekdays)."""
+    days = list(_days(dt.date(LAST_FY - 4, 12, 1), TODAY))
+    return [(d.isoformat(), round(0.0080 - 0.0015 * j / (len(days) - 1), 8)) for j, d in enumerate(days)]
+
+
+_JPY = _fx_history()
+JPYUSD = (_JPY[-1][1], _JPY)   # today's rate and the daily history
+# FMP forex pairs the offline client knows (tests remove them to see what happens without a rate)
+FX = {"JPYUSD": JPYUSD}
+
 SCENARIOS = _scenarios()
+SCENARIOS.update(_more_scenarios())
 
 
 def _between(rows, params):
@@ -294,6 +365,11 @@ def answer(endpoint, params):
     if endpoint == "quote" and c:
         p = c["profile"]
         return [{"symbol": sym, "price": p["price"], "marketCap": p["marketCap"], "changePercentage": 0.5}]
+    if endpoint == "quote" and sym in FX:
+        return [{"symbol": sym, "price": FX[sym][0], "timestamp": int(dt.datetime(TODAY.year, TODAY.month, TODAY.day,
+                                                                               20).timestamp())}]
+    if endpoint == "historical-price-eod/light" and sym in FX:
+        return list(reversed(_between([{"date": d, "price": v} for d, v in FX[sym][1]], params)))
     if endpoint == "historical-price-eod/light":
         rows = c["prices"] if c else (SPY if sym == "SPY" else None)
         if rows is None:

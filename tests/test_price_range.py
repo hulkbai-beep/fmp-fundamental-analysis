@@ -130,11 +130,12 @@ class Shape(unittest.TestCase):
     def test_rows_go_by_horizon_in_time_order(self):
         doc, prices = PAGES["QUAL"]
         pr = PR.build(doc, prices)
+        fy1, fy2 = str(fake_fmp.LAST_FY + 1), str(fake_fmp.LAST_FY + 2)   # the fake's fiscal years move with today
         self.assertEqual([(r["kind"], r["at"], r["fy"]) for r in pr["rows"]],
                          [("week52", "past", None), ("fwd_pe", "now", None), ("fwd_ev", "now", None),
-                          ("dcf", "now", None), ("fwd_pe", "fy_end", "2026"), ("fwd_ev", "fy_end", "2026"),
-                          ("volatility", "fy_end", "2026"), ("fwd_pe", "fy_end", "2027"),
-                          ("fwd_ev", "fy_end", "2027"), ("volatility", "fy_end", "2027")])
+                          ("dcf", "now", None), ("fwd_pe", "fy_end", fy1), ("fwd_ev", "fy_end", fy1),
+                          ("volatility", "fy_end", fy1), ("fwd_pe", "fy_end", fy2),
+                          ("fwd_ev", "fy_end", fy2), ("volatility", "fy_end", fy2)])
         self.assertEqual([r["date"] for r in pr["rows"]], sorted(r["date"] for r in pr["rows"]))
         self.assertEqual((pr["price"], pr["as_of"]), (doc["price"]["value"], doc["as_of"]))
 
