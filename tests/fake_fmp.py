@@ -231,7 +231,8 @@ def _halves(inc, bs, cf):
                 "period": "Q2" if month == 6 else "Q4"}
         out_i.append({**meta, "reportedCurrency": r["reportedCurrency"],
                       "weightedAverageShsOutDil": r["weightedAverageShsOutDil"],
-                      **{k: v * x / 2 for k, v in r.items() if isinstance(v, float) and k != "weightedAverageShsOutDil"}})
+                      **{k: v * x / 2 for k, v in r.items()
+                         if isinstance(v, float) and k != "weightedAverageShsOutDil"}})
         out_c.append({**meta, **{k: v * x / 2 for k, v in f.items() if isinstance(v, float)}})
     qb = [dict(bs[-1], date=out_i[-1]["date"], fiscalYear=str(LAST_FY + 1), period="Q2")]
     return {"income-statement": out_i, "cash-flow-statement": out_c, "balance-sheet-statement": qb}

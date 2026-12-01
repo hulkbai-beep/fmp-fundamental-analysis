@@ -656,7 +656,7 @@ VARIATIONS = {
         "company filings.",
         "- Price from the latest quote at 2026-10-30 16:00 New York time.",
         "- Statements are in JPY and the price in USD, and FMP has no exchange rate: the multiples, yields, multiple "
-        "history, DCF and Altman Z are not computed.",
+        "history, DCF and Altman Z are not computed; Altman Z'' does not use the price and is.",
         "- Error: price history: timeout"]),
     "profile price": (profile_price, ["- Price from the company profile, which is cached for up to a day (no current "
                                       "quote)."]),

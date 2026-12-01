@@ -519,7 +519,7 @@
           "required": ["status", "fy", "z", "z_zone", "z2", "z2_zone"],
           "properties": {
             "status": {
-              "description": "not_meaningful: computed, but the model was built for industrial companies (financials, REITs, utilities)",
+              "description": "not_meaningful: computed, but the model was built for industrial companies (financials, REITs, utilities, and an industrial company with a captive finance arm)",
               "enum": ["ok", "not_meaningful", "unavailable"]
             },
             "fy": {"$ref": "#/$defs/str"},

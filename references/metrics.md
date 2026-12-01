@@ -102,11 +102,16 @@ above depreciation, or when charges called one-off recur; the FCF / net income r
   one-day jump: the checks of section 8, run over every fiscal year shown.
 - Statements in another currency than the price (most ADRs: TSM in TWD, NVO in DKK, BTI in GBP): every amount, the
   TTM, the analysts' figures and the peers' statements are converted to the price currency at today's rate (FMP's
-  forex quote, e.g. `TWDUSD`, or the inverse pair), so growth rates stay growth in the reporting currency. For the
+  forex quote, e.g. `TWDUSD`, or the inverse pair), so growth rates stay growth in the reporting currency. The
+  analysts' figures are converted when they are in the reporting currency, judged by how they compare with the
+  reported years, the amounts and the EPS apart (FMP gives most companies' in the reporting currency, but Alibaba's
+  EPS in dollars per ADR beside revenue in yuan). For the
   history each close is restated by today's rate / that day's rate, so each fiscal-year-end multiple uses that day's
-  rate (`data_quality.fx`; `history` is false when FMP has no daily rates and today's rate is used throughout).
-  Without a rate nothing that mixes the two currencies is computed: the multiples, yields, history, forward
-  multiples, DCF and Altman Z are null and `data_quality.currency_mismatch` says why (status `no_fx_rate`).
+  rate; the history's `price` stays the quoted close (`data_quality.fx`; `history` is false when FMP has no daily
+  rates and today's rate is used throughout). The reporting currency is the latest fiscal year's: older years a
+  company reported in another currency are not converted. Without a rate nothing that mixes the two currencies is
+  computed: the multiples, yields, history, forward multiples, DCF and Altman Z (Z'' does not use the price) are null
+  and `data_quality.currency_mismatch` says why (status `no_fx_rate`).
 - Earnings multiples above ~60x often come from depressed earnings; P/S and EV/Sales do not depend on earnings.
 
 ## 6. Quality scores
@@ -126,7 +131,8 @@ Zones: >2.6 safe, 1.1-2.6 grey, <1.1 distress.
 The zones are Altman's published cut-offs. MVE is today's market cap; the other items are the latest fiscal
 year's. Z'' is Altman's version for non-manufacturers and services: it drops sales / assets and uses book equity
 instead of market value; the report shows both. Neither was built for banks or insurers, and fa-2.0 marks Altman
-not meaningful for every company type except general (section 10). Large buybacks can push retained earnings
+not meaningful for every company type except general, and for an industrial company with a captive finance arm
+(section 10). Large buybacks can push retained earnings
 negative, which lowers both scores while the cash flows stay the same.
 
 ## 7. DCF and reverse DCF
@@ -313,8 +319,8 @@ general, the report's "Company type" note names the measures that are not meanin
 
 | Type (`company.kind`) | Which companies | Not meaningful | Why |
 |---|---|---|---|
-| `financial` | the Financial Services sector (except the fee-based companies below), bank, insurance and capital-markets industries, mortgage REITs, and the lenders among credit-services and asset-management companies | gross margin, EV/EBITDA, EV / sales, free cash flow, DCF, Altman Z, current ratio, quick ratio, interest coverage, net debt, net debt / EBITDA, debt / equity, enterprise value, ROIC, Piotroski F-score | a balance sheet of loans or policies, where debt and cash are the business itself (interest expense is a cost of sales, deposits are not debt to repay); no DCF and no forward EV/EBITDA are computed |
-| `fee_financial` | exchanges, financial data providers, insurance brokers, and credit-services and asset-management companies that earn fees: interest income at most 15% of revenue and total liabilities under 90% of total assets (Visa, Mastercard, PayPal, BlackRock, Blackstone; American Express, Capital One, Apollo and KKR stay `financial`) | Altman Z, current ratio | clearing margin and client money swell current assets and liabilities alike; otherwise analysed like other companies |
+| `financial` | the Financial Services sector (except the fee-based companies below), bank, insurance and capital-markets industries, mortgage REITs, and the lenders among credit-services and asset-management companies | gross margin, EV/EBITDA, EV / sales, free cash flow, DCF, Altman Z, current ratio, quick ratio, interest coverage, net debt, net debt / EBITDA, debt / equity, enterprise value, ROIC, Piotroski F-score (for an insurer, interest coverage and debt / equity stay meaningful) | a balance sheet of loans or policies, where debt and cash are the business itself (a lender's interest expense is a cost of sales, deposits are not debt to repay; an insurer's interest expense is on its own notes); no DCF and no forward EV/EBITDA are computed |
+| `fee_financial` | exchanges, financial data providers, insurance brokers, and credit-services and asset-management companies that earn fees: interest income at most 15% of revenue (when FMP gives no interest income, receivables under half of total assets) and total liabilities under 90% of total assets (Visa, Mastercard, PayPal, BlackRock, Blackstone; American Express, Capital One, Enova, Apollo and KKR stay `financial`) | Altman Z, current ratio | clearing margin and client money swell current assets and liabilities alike; otherwise analysed like other companies |
 | `reit` | REIT industries except mortgage REITs | P/E, Altman Z | net income is after property depreciation, so it understates cash earnings |
 | `utility` | the Utilities sector except independent power producers | Altman Z | capex above operating cash flow, funded with debt and new shares, is how the business runs; net debt of 5-6x EBITDA is typical |
 | `general` | every other company, including real-estate developers and services firms and independent power producers | - | |
@@ -324,10 +330,14 @@ arm.
 
 Revenue of a financial company (`company.revenue_basis`): FMP gives a bank's revenue gross, interest income plus other
 revenue (JPMorgan FY2025: 279.7B), while banks report and analysts forecast revenue net of interest expense
-(181.8B). When interest income is at least 15% of FMP's revenue and there is interest expense, revenue is net of
-interest expense (`net_of_interest_expense`), period by period and, for the TTM, quarter by quarter; a period FMP
-already gives net (revenue below its interest income) stays as it is. Margins, growth and P/S then use net revenue.
-It applies only when every fiscal year is a lender's revenue in one of those two forms.
+(181.8B). When every fiscal year's revenue is FMP's gross figure (interest income at least 15% of revenue, revenue
+at least its interest income, and interest expense), revenue is net of interest expense
+(`net_of_interest_expense`), year by year and, for the TTM, quarter by quarter (a quarter FMP gives already net
+stays as it is, and one whose interest income FMP gives as 0 is netted like the others); a TTM that cannot be put on
+that basis is not used. A company with any year below its interest income (net already, or gross with negative
+other revenue: card lenders' payments to retailers, mortgage REITs) keeps FMP's revenue in every year, so the years
+stay on one basis. Margins, growth and P/S use the netted revenue. It comes close to what banks report, not exactly
+(Morgan Stanley's is about 6% below its reported net revenues).
 
 Captive finance arm (`company.captive_finance`): industrial companies that lend to their customers and dealers (Ford,
 GM, Toyota, Honda, Deere, Caterpillar, CNH, PACCAR, Harley-Davidson; `analyze.CAPTIVE_FINANCE`) keep the general
@@ -338,17 +348,21 @@ and no forward EV/EBITDA are computed. FMP's fields cannot tell these companies 
 ## 11. Known approximations in the script
 
 - Historical market cap = fiscal-year-end price x that year's weighted diluted shares.
-- TTM = sum of the last four quarters (EPS summed), or of the last two half-years for companies that report every six
-  months (FMP lists their half-years as quarters: Rio Tinto, BAT, Unilever, Diageo; `periods.ttm_basis`); balance
-  sheet = latest interim period. Interim periods that do not add up to twelve consecutive months (a missing quarter)
-  give no TTM. It is used only when the latest interim period ends after the last fiscal year.
-- FMP fills a field it could not read with 0. Where two field names hold one line item (dividends in
-  `commonDividendsPaid` or `netDividendsPaid`), the first that is not 0 is used. A line item that is exactly 0 while
+- TTM = sum of the last four quarters (EPS summed; a 16-week quarter, as at Kroger or Costco, included), or of the
+  last two half-years for companies that report every six months (FMP lists their half-years as quarters: Rio Tinto,
+  BAT, Unilever, Diageo; `periods.ttm_basis`); balance sheet = latest interim period. Interim periods that do not
+  add up to twelve consecutive months (a missing quarter), or whose cash-flow statements FMP dates more than 10 days
+  away from the income statements, give no TTM. It is used only when the latest interim period ends after the last
+  fiscal year. The length of the earliest of the four quarters is not checked.
+- FMP fills a field it could not read with 0. Dividends are `commonDividendsPaid`; when FMP gives 0 there, they are
+  `netDividendsPaid` less `preferredDividendsPaid` (Realty Income's are only in the second; Boeing's are preferred
+  only, so it pays none). A line item that is exactly 0 while
   it is not 0 in the other periods (revenue, net income, EPS, shares, operating cash flow, total assets and
   liabilities, equity, current assets and liabilities, retained earnings) is treated as missing and listed in
   `data_quality.suspect_zeros` and the data notes.
 - Currency conversion uses today's exchange rate for every period (section 5), so a statement converted at today's
-  rate differs from the dollar figures a company may publish at each period's own rates.
+  rate differs from the dollar figures a company may publish at each period's own rates. It follows the latest
+  fiscal year's reporting currency; older years in another one are not converted.
 - The forward-multiple distribution uses reported EPS / EBITDA for years already reported (hindsight, not what
   analysts expected at the time) and today's analyst averages for the rest; EV uses each year-end's share count and
   net debt.

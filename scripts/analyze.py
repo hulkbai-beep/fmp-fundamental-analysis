@@ -77,6 +77,7 @@ MIXED_FINANCIAL_INDUSTRIES = ("credit services", "asset management")
 FEE_MAX_INTEREST_INCOME = 0.15  # interest income / revenue at most this ...
 FEE_MAX_LIABILITIES = 0.90      # ... and total liabilities / total assets under this: a fee business, not a lender
 LENDER_MIN_INTEREST_INCOME = 0.15  # interest income / revenue at least this: lending is a business of the company
+LENDER_MIN_RECEIVABLES = 0.5  # receivables / total assets at least this: a lender whose interest income FMP leaves at 0
 # Industrial companies with a captive finance arm (vehicle and equipment loans and leases). The arm's borrowing is
 # in the consolidated debt, so net debt, the EV multiples, the DCF and Altman Z mix a lender into an industrial
 # company. FMP's fields cannot tell these companies apart, so they are listed by ticker.
@@ -162,6 +163,19 @@ def lender_revenue(rev, ii, ie):
     return rev, None
 
 
+def common_dividends(cf):
+    """Dividends paid to common shareholders. FMP fills commonDividendsPaid with 0 for some companies that pay
+    (Realty Income FY2021-24, where netDividendsPaid holds them); netDividendsPaid also counts preferred dividends,
+    so those are taken out (Boeing and Markel pay preferred dividends only)."""
+    common = num(cf, "commonDividendsPaid")
+    if common:
+        return common
+    total = num(cf, "netDividendsPaid", "dividendsPaid")
+    if total is None:
+        return common
+    return total - (num(cf, "preferredDividendsPaid") or 0.0)
+
+
 def extract(inc, bs, cf):
     """Pull the raw line items we need, tolerating FMP field-name variants."""
     rev = num(inc, "revenue")
@@ -215,6 +229,7 @@ def extract(inc, bs, cf):
         "current_assets": num(bs, "totalCurrentAssets"),
         "current_liabilities": num(bs, "totalCurrentLiabilities"),
         "inventory": num(bs, "inventory"),
+        "net_receivables": num(bs, "netReceivables"),
         "total_assets": num(bs, "totalAssets"),
         "total_liabilities": num(bs, "totalLiabilities"),
         "equity": num(bs, "totalStockholdersEquity", "totalEquity"),
@@ -228,7 +243,7 @@ def extract(inc, bs, cf):
         "fcf": fcf,
         "sbc": num(cf, "stockBasedCompensation"),
         "buybacks": absval(num(cf, "commonStockRepurchased")),
-        "dividends": absval(num(cf, "commonDividendsPaid", "netDividendsPaid", "dividendsPaid")),
+        "dividends": absval(common_dividends(cf)),
         "stock_issued": absval(num(cf, "commonStockIssued", "commonStockIssuance")),
     }
 
@@ -314,19 +329,30 @@ def build_years(inc_rows, bs_rows, cf_rows):
 
 def interim_span(rows):
     """How many of the latest interim rows make twelve months, and what they are: (4, "quarters") when the last
-    four are three months apart, (2, "half_years") when the last ones are six months apart (companies that report
-    every six months; FMP lists their half-years as quarters), else (None, None): a missing period or an irregular
-    one, which a sum would turn into more or less than twelve months."""
+    four are quarters (12 to 17 weeks apart, the last three adding up to about nine months: retailers such as Kroger
+    and Costco have one 16-week quarter), (2, "half_years") when the last ones are six months apart (companies that
+    report every six months; FMP lists their half-years as quarters), else (None, None): a missing period or an
+    irregular one, which a sum would turn into more or less than twelve months. The first row's own length is not
+    known from four end dates."""
     try:
         ends = [dt.date.fromisoformat(str(r.get("date"))[:10]) for r in rows]
     except ValueError:
         return None, None
     gaps = [(b - a).days for a, b in zip(ends, ends[1:])]
-    if len(gaps) >= 3 and all(80 <= g <= 100 for g in gaps[-3:]):
+    if len(gaps) >= 3 and all(77 <= g <= 120 for g in gaps[-3:]) and 250 <= sum(gaps[-3:]) <= 295:
         return 4, "quarters"
     if len(gaps) >= 2 and all(170 <= g <= 195 for g in gaps[-2:]):
         return 2, "half_years"
     return None, None
+
+
+def _same_period(row, rows, days=10):
+    """The row of `rows` that ends nearest `row`'s end date, within `days` (FMP sometimes dates one quarter a few days
+    apart in two statements); None when there is none."""
+    end = _iso(row.get("date"))
+    near = [(abs((_iso(r.get("date")) - end).days), i) for i, r in enumerate(rows) if end and _iso(r.get("date"))]
+    near = [x for x in near if x[0] <= days]
+    return rows[min(near)[1]] if near else None
 
 
 def build_ttm(qi, qc, qb, years=()):
@@ -337,8 +363,7 @@ def build_ttm(qi, qc, qb, years=()):
     if not n or not qb:
         return None
     qi = qi[-n:]
-    cf_by_date = {str(r.get("date"))[:10]: r for r in qc}
-    qc = [cf_by_date.get(str(r.get("date"))[:10]) for r in qi]
+    qc = [_same_period(r, qc) for r in qi]
     if None in qc:  # the cash-flow statements must cover the same periods
         return None
 
@@ -354,8 +379,13 @@ def build_ttm(qi, qc, qb, years=()):
     inc_sum["weightedAverageShsOutDil"] = num(qi[-1], "weightedAverageShsOutDil", "weightedAverageShsOut")
     inc_sum.pop("weightedAverageShsOut", None)
     t = extract(inc_sum, qb[-1], summed(qc))
-    # a lender's net revenue quarter by quarter: FMP gives some quarters gross and others already net
+    # a lender's net revenue quarter by quarter: FMP gives some quarters gross and others already net, and leaves
+    # the interest income of some at 0 (taken as gross like the others when there is interest expense to net)
     forms = [lender_revenue(num(r, "revenue"), num(r, "interestIncome"), num(r, "interestExpense")) for r in qi]
+    if any(f == "gross" for _, f in forms):
+        forms = [(v, f) if f or num(r, "interestIncome") or not v or not (num(r, "interestExpense") or 0) > 0
+                 or v <= num(r, "interestExpense") else (v - num(r, "interestExpense"), "gross")
+                 for (v, f), r in zip(forms, qi)]
     if t["revenue"] and all(f for _, f in forms) and any(f == "gross" for _, f in forms):
         t["revenue_net"], t["revenue_form"] = sum(v for v, _ in forms), "gross"
     elif t["revenue_form"] == "gross":
@@ -377,10 +407,14 @@ def company_kind(profile, last):
         return "fee_financial"  # Altman Z and the current ratio mean little (clearing margin, client money)
     if any(w in industry for w in MIXED_FINANCIAL_INDUSTRIES):
         rev, ta, tl = last.get("revenue"), last.get("total_assets"), last.get("total_liabilities")
-        if (rev and rev > 0 and ta and ta > 0 and tl is not None
-                and (last.get("interest_income") or 0) / rev <= FEE_MAX_INTEREST_INCOME and tl / ta < FEE_MAX_LIABILITIES):
-            return "fee_financial"
-        return "financial"
+        if not (rev and rev > 0 and ta and ta > 0 and tl is not None):
+            return "financial"
+        ii, rec = last.get("interest_income"), last.get("net_receivables")
+        if ii and ii > 0:
+            lends = ii / rev > FEE_MAX_INTEREST_INCOME
+        else:  # FMP leaves interestIncome at 0 for lenders that book finance charges as revenue (Enova, OppFi):
+            lends = rec is None or rec / ta >= LENDER_MIN_RECEIVABLES  # their loans show in the receivables
+        return "financial" if lends or tl / ta >= FEE_MAX_LIABILITIES else "fee_financial"
     if (sector in FINANCIAL_SECTORS or any(w in industry for w in ("bank", "insurance", "capital markets"))
             or ("reit" in industry and "mortgage" in industry)):  # mortgage REITs lend: treated like banks
         return "financial"  # gross margin, EV multiples, FCF, DCF and Altman Z mean little
@@ -392,13 +426,14 @@ def company_kind(profile, last):
 
 
 def to_net_revenue(years, ttm):
-    """Financial companies: revenue net of interest expense, as banks and brokers report it and analysts forecast
-    it (FMP's gross revenue roughly doubles a bank's revenue and moves with interest rates). Only for lenders: every
-    fiscal year's revenue is FMP's gross figure or already net (lender_revenue), and at least one is gross; the
-    gross ones are netted, so every period ends up net. A TTM that is not a lender's revenue is then dropped. Returns
-    (ttm, True when the revenue was changed)."""
+    """Financial companies: revenue net of interest expense, roughly as banks and brokers report it and analysts
+    forecast it (FMP's gross revenue roughly doubles a bank's revenue and moves with interest rates). Only when every
+    fiscal year's revenue is FMP's gross figure (lender_revenue): a year below its interest income may be net already
+    or gross with negative other revenue (card lenders' retailer payments, mortgage REITs), so such a company keeps
+    FMP's revenue in every year. The TTM is netted quarter by quarter (build_ttm); a TTM that cannot be is dropped.
+    Returns (ttm, True when the revenue was changed)."""
     forms = [y.get("revenue_form") for y in years if y.get("revenue")]
-    if not forms or None in forms or "gross" not in forms:
+    if not forms or any(f != "gross" for f in forms):
         return ttm, False
     if ttm and ttm.get("revenue") and not ttm.get("revenue_form"):
         ttm = None
@@ -409,11 +444,11 @@ def to_net_revenue(years, ttm):
     return ttm, True
 
 
-MONEY_FIELDS = ("revenue", "revenue_net", "revenue_reported", "gross_profit", "operating_income", "ebitda", "ebit", "net_income",
-                "eps", "interest_expense", "interest_income", "pretax_income", "tax", "rnd", "cash", "current_assets",
-                "current_liabilities", "inventory", "total_assets", "total_liabilities", "equity", "debt",
-                "long_term_debt", "retained_earnings", "minority_interest", "goodwill_intangibles", "ocf", "capex",
-                "fcf", "sbc", "buybacks", "dividends", "stock_issued")
+MONEY_FIELDS = ("revenue", "revenue_net", "revenue_reported", "gross_profit", "operating_income", "ebitda", "ebit",
+                "net_income", "eps", "interest_expense", "interest_income", "pretax_income", "tax", "rnd", "cash",
+                "current_assets", "current_liabilities", "inventory", "net_receivables", "total_assets",
+                "total_liabilities", "equity", "debt", "long_term_debt", "retained_earnings", "minority_interest",
+                "goodwill_intangibles", "ocf", "capex", "fcf", "sbc", "buybacks", "dividends", "stock_issued")
 
 
 def convert_periods(periods, frm, rate, to):
@@ -482,19 +517,33 @@ def fx_adjusted(series, rates, rate_now):
     return out
 
 
-def estimates_in(est, last_fy, rate):
-    """The currency of FMP's analyst estimates for a company that reports in another currency than its price:
-    "statements" (the usual case, checked on revenue) or "price". The estimates' revenue for the last reported year
-    (else the next one) is compared with the reported revenue as reported and as converted at `rate`."""
-    rows = sorted((e for e in est or [] if isinstance(e, dict) and num(e, "revenueAvg", "estimatedRevenueAvg")),
-                  key=lambda e: abs((_iso(e.get("date")) - _iso(last_fy["date"])).days) if _iso(e.get("date")) else 10**6)
-    rev = last_fy.get("revenue")
-    if not rows or not rev or rev <= 0 or not _iso(rows[0].get("date")):
-        return "statements"
-    ratio = num(rows[0], "revenueAvg", "estimatedRevenueAvg") / rev
-    if ratio <= 0:
-        return "statements"
-    return "statements" if abs(math.log(ratio)) <= abs(math.log(ratio / rate)) else "price"
+def estimates_in(est, years, rate):
+    """The currency of FMP's analyst estimates for a company that reports in another currency than its price, for
+    the amounts (revenue, EBITDA, net income...) and the EPS apart: {"amounts": c, "eps": c}, c "statements" (most
+    companies: TSM, NVO, UL, the Canadian banks...) or "price" (Alibaba's EPS, in dollars per ADR beside revenue in
+    yuan). The estimates for the fiscal years already reported are set beside the reported revenue (a lender's net
+    revenue, which is what analysts forecast) and EPS; "price" only when their median ratio is nearer the exchange
+    rate than 1, and only for a rate far enough from 1 (below 2/3 or above 1.5) for the ratio to tell the two apart.
+    A group with no year to compare follows the other one."""
+    logs = {"amounts": [], "eps": []}
+    if not 2 / 3 <= rate <= 1.5:
+        for y in years:
+            end = _iso(y.get("date"))
+            rev = y["revenue_net"] if y.get("revenue_form") == "gross" else y.get("revenue")
+            for e in est or []:
+                d = _iso(e.get("date")) if isinstance(e, dict) else None
+                if not end or not d or abs((d - end).days) > 20:
+                    continue
+                for group, got, rep in (("amounts", num(e, "revenueAvg", "estimatedRevenueAvg"), rev),
+                                        ("eps", num(e, "epsAvg", "estimatedEpsAvg"), y.get("eps"))):
+                    if got and rep and got > 0 and rep > 0:
+                        logs[group].append(math.log(got / rep))
+
+    def currency(ls):
+        m = statistics.median(ls)
+        return "price" if abs(m - math.log(rate)) < abs(m) else "statements"
+    out = {g: currency(ls) if ls else None for g, ls in logs.items()}
+    return {g: c or out["eps" if g == "amounts" else "amounts"] or "statements" for g, c in out.items()}
 
 
 def _iso(d):
@@ -504,11 +553,15 @@ def _iso(d):
         return None
 
 
-def convert_estimates(est, rate):
-    """FMP's analyst-estimate rows with every money figure (all but the analyst counts) times `rate`."""
-    return [{k: (v * rate if isinstance(v, (int, float)) and not isinstance(v, bool)
-                 and not k.lower().startswith(("numanalyst", "numberanalyst")) else v) for k, v in e.items()}
-            if isinstance(e, dict) else e for e in est]
+def convert_estimates(est, rate, groups=("amounts", "eps")):
+    """FMP's analyst-estimate rows with the money figures of `groups` (estimates_in's: the EPS, and every other
+    figure but the analyst counts) times `rate`."""
+    def converts(k, v):
+        if not isinstance(v, (int, float)) or isinstance(v, bool) or k.lower().startswith(("numanalyst",
+                                                                                           "numberanalyst")):
+            return False
+        return ("eps" if "eps" in k.lower() else "amounts") in groups
+    return [{k: v * rate if converts(k, v) else v for k, v in e.items()} if isinstance(e, dict) else e for e in est]
 
 
 # ============================================================ prices & valuation
@@ -1173,8 +1226,9 @@ def analyze(args, page=False):
     if f_fx:
         fx = {"from": stmt_ccy, "to": px_ccy, "rate": fx_rate, "date": fx_day, "history": bool(fx_hist)}
         if fx_rate:
-            if isinstance(est, list) and estimates_in(est, years[-1], fx_rate) == "statements":
-                est = convert_estimates(est, fx_rate)
+            if isinstance(est, list):
+                basis = estimates_in(est, years, fx_rate)
+                est = convert_estimates(est, fx_rate, [g for g, c in basis.items() if c == "statements"])
             convert_periods(years + [ttm], stmt_ccy, fx_rate, px_ccy)
             derive_all(years, ttm)
             series_val = fx_adjusted(series, fx_hist, fx_rate) if fx_hist else series
@@ -1194,6 +1248,9 @@ def analyze(args, page=False):
         current = {k: (v if k in ("price", "market_cap") else None) for k, v in current.items()}
 
     hist = valuation_history(years, series_val) if fx_ok else []
+    if series_val is not series:  # the multiples use the restated closes; the price column keeps the quoted close
+        for h in hist:
+            h["price"] = price_at(series, h["date"])
     hist_cmp = compare_to_history(current, hist)
 
     market, capm = None, None
@@ -1231,6 +1288,7 @@ def analyze(args, page=False):
         "generated_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
         "method_version": F.METHOD_VERSION,
         "sector_kind": sector_kind, "captive_finance": captive,
+        "insurer": sector_kind == "financial" and "insurance" in (profile.get("industry") or "").lower(),
         "revenue_basis": "net_of_interest_expense" if revenue_net else "reported", "fx": fx,
         "suspect_zeros": [{"period": y["label"], "field": k} for y in years + ([ttm] if ttm else [])
                           for k in y.get("suspect_zeros") or []],

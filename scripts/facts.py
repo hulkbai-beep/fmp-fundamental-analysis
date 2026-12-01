@@ -86,6 +86,8 @@ NOT_MEANINGFUL = {
     "reit": ["pe", "altman"],
     "utility": ["altman"],
 }
+# an insurer's interest expense is on its own notes, so its leverage and interest cover are the usual measures
+INSURER_MEANINGFUL = ("interest_coverage", "debt_to_equity")
 # what method 2.0.0 listed (results saved by v1.x keep it, so they convert to the documents they gave)
 NOT_MEANINGFUL_2_0 = {**NOT_MEANINGFUL, "financial": NOT_MEANINGFUL["financial"][:6]}
 # an industrial company with a captive finance arm (company.captive_finance): the arm's loan book is in the debt
@@ -177,11 +179,13 @@ def _method_version(r):
 
 
 def not_meaningful(r):
-    """company.not_meaningful: the measures that mean little for the company's kind, and for a captive finance
-    arm."""
+    """company.not_meaningful: the measures that mean little for the company's kind (an insurer keeps its leverage
+    and interest cover), and for a captive finance arm."""
     kind = r.get("sector_kind") or "general"
     table = NOT_MEANINGFUL_2_0 if _method_version(r) == LEGACY_METHOD_VERSION else NOT_MEANINGFUL
     out = list(table.get(kind, []))
+    if kind == "financial" and r.get("insurer"):
+        out = [m for m in out if m not in INSURER_MEANINGFUL]
     if r.get("captive_finance"):
         out += [m for m in CAPTIVE_NOT_MEANINGFUL if m not in out]
     return out
