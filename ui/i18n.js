@@ -26,6 +26,7 @@ const UI = {
     na_no_est: "需要本财年和下一财年的分析师预期", na_ntm_eps: "未来 12 个月 EPS 不为正或缺失",
     na_dcf_negative: "不为正：净债务超过现金流折现值", na_dcf_financial: "金融类公司不计算",
     na_dcf_fcf: "起始 FCF 不为正", na_dcf_inputs: "折现率必须高于永续增速",
+    na_captive: "有自有金融子公司，没有意义", na_no_fx: "财报和股价币种不同，又没有汇率",
     no_report: "没有文字报告。", full_report: "完整文字报告（英文原文）",
     // the price chart and the price ranges: only the page shows them (not part of fa-2.0 or the report)
     chart_title: "股价走势", chart_daily: "日 K 线", chart_weekly: "周 K 线", chart_close: "每日收盘价", chart_aria: "股价 K 线图",
@@ -152,6 +153,7 @@ const UI = {
     na_no_est: "needs analyst estimates for the current and next fiscal years", na_ntm_eps: "next-12-month EPS not positive or missing",
     na_dcf_negative: "not positive: net debt exceeds the discounted cash flows", na_dcf_financial: "not computed for a financial company",
     na_dcf_fcf: "starting FCF not positive", na_dcf_inputs: "discount rate must exceed terminal growth",
+    na_captive: "not meaningful with a captive finance arm", na_no_fx: "statements in another currency, no exchange rate",
     no_report: "No report text.", full_report: "Full text report",
     chart_title: "Share price", chart_daily: "Daily candles", chart_weekly: "Weekly candles", chart_close: "Daily closes", chart_aria: "Share price candlestick chart",
     p_3m: "3M", p_6m: "6M", p_ytd: "YTD", p_1y: "1Y",
@@ -322,6 +324,8 @@ const ZH_EXACT = new Map(Object.entries({
     "Altman Z：无法计算（需要营运资本、留存收益、EBIT、营收、总资产和总负债）。",
   "(Altman Z was built for industrial companies and is not meaningful for this type of company.)":
     "（Altman Z 是为工业企业设计的，对这类公司没有意义。）",
+  "(Altman Z is not meaningful for a company with a captive finance arm: the arm's loan book is in its assets and liabilities.)":
+    "（这家公司有自有金融子公司，放贷业务的贷款和借款都在资产负债表里，Altman Z 没有意义。）",
   // DCF
   "FCF-based, 10 years + terminal value.": "基于自由现金流，10 年 + 永续价值。",
   "Starting FCF": "起始 FCF", "Growth yrs 1-5": "第 1-5 年增速", "Growth yrs 6-10": "第 6-10 年增速",
@@ -330,6 +334,10 @@ const ZH_EXACT = new Map(Object.entries({
   "Financial-sector company: an FCF-based DCF is not meaningful, so none is computed.":
     "金融类公司：基于自由现金流的 DCF 没有意义，所以不计算。",
   "Starting FCF is not positive; DCF not applicable.": "起始 FCF 不是正数，DCF 不适用。",
+  "Industrial company with a captive finance arm: its loan book's debt and cash flows are in the consolidated figures, so an FCF-based DCF is not meaningful and none is computed.":
+    "有自有金融子公司的工业企业：放贷业务的债务和现金流都在合并报表里，基于自由现金流的 DCF 没有意义，所以不计算。",
+  "The statements are in another currency than the price and FMP has no exchange rate, so no DCF is computed.":
+    "财报和股价是两种币种，FMP 又没有汇率，所以不计算 DCF。",
   "DCF inputs invalid (discount rate must exceed terminal growth).": "DCF 参数无效（折现率必须高于永续增速）。",
   "DCF not available.": "无法计算 DCF。",
   "Reverse DCF: the implied growth is below -50% a year, outside the range searched.":
@@ -346,6 +354,8 @@ const ZH_EXACT = new Map(Object.entries({
     "每天的前瞻 P/E = 当天收盘价 ÷ 未来 12 个月 EPS：当天所在财年和下一财年按该财年剩余时间加权（已公布的财年用实际数，其余用分析师平均预期）。市面上的前瞻 P/E 历史都是这么算的；如果只用单个财年的 EPS，高增长公司的倍数会在每个财年末跳一下，把区间拉偏。",
   "n/a = the EPS or EBITDA used is zero or negative (or missing), so there is no multiple.":
     "n/a = 所用的 EPS 或 EBITDA 为零或负数（或缺失），所以没有倍数。",
+  "n/a = the statements are in another currency than the price and FMP has no exchange rate, so no multiple is computed.":
+    "n/a = 财报和股价是两种币种，FMP 又没有汇率，所以不计算倍数。",
   "EV each day = price x shares + net debt + minority interest of the latest reported fiscal year; next-12-month EBITDA as for EPS above.":
     "每天的 EV = 股价 × 股数 + 净债务 + 少数股东权益（都用最近一个已公布财年的数）；未来 12 个月 EBITDA 的算法和上面的 EPS 一样。",
   // analyst / peers
@@ -398,18 +408,25 @@ const gicsZh = s => GICS_ZH[s] || s;
 // Company types other than "general" and the measures that do not apply to them, as facts_report.py names them.
 const KIND_ZH = {
   "Financial company": "金融公司",
-  "Fee-based financial company (exchange, data provider or insurance broker), analysed like other companies; clearing margin and client money sit on its balance sheet":
-    "收费型金融公司（交易所、数据服务商或保险经纪），按普通公司分析；清算保证金和客户资金记在它的资产负债表上",
+  "Fee-based financial company (exchange, data provider, insurance broker, payment network or asset manager), analysed like other companies; clearing margin and client money may sit on its balance sheet":
+    "收费型金融公司（交易所、数据服务商、保险经纪、支付网络或资产管理公司），按普通公司分析；清算保证金和客户资金可能记在它的资产负债表上",
   "REIT; net income is after property depreciation": "REIT；净利润已扣除物业折旧",
   "Regulated utility, capital-heavy": "受监管的公用事业公司，资本密集",
 };
-const MEASURE_ZH = { "gross margin": "毛利率", "EV / sales": "EV / 营收", "free cash flow": "自由现金流", "current ratio": "流动比率" };
+const MEASURE_ZH = {
+  "gross margin": "毛利率", "EV / sales": "EV / 营收", "free cash flow": "自由现金流", "current ratio": "流动比率",
+  "quick ratio": "速动比率", "interest coverage": "利息保障倍数", "net debt": "净债务", "net debt / EBITDA": "净债务 / EBITDA",
+  "debt / equity": "债务 / 股东权益", "enterprise value": "企业价值",
+};
+const measuresZh = names => names.split(", ").map(x => MEASURE_ZH[x] || x).join("、");
 // Why a multiple history is not comparable (facts_report.py HISTORY_PROBLEMS).
 const HISTORY_ZH = {
   "The share counts in the statements do not match today's share basis (for example a stock split the statements do not reflect, an ADR ratio or several share classes)":
     "财报里的股数和现在的股本口径对不上（比如财报没有反映拆股、ADR 换股比例或多类股票）",
   "The price history has a one-day fall of more than 50% or rise of more than 100% (possibly a stock split the prices do not reflect)":
     "股价历史里有单日跌超过 50% 或涨超过 100% 的情况（可能是股价没有按拆股调整）",
+  "The statements are in another currency than the price and FMP has no exchange rate":
+    "财报和股价是两种币种，FMP 又没有汇率",
 };
 // FMP economic-calendar event names (period suffix removed, lower-cased) for the key US releases.
 const EVENTS = {
@@ -440,12 +457,18 @@ const ZH_RULES = [
   // header, growth, valuation
   [/^(.+?) \/ (.+) \| ([^|]+) \| Price (\S+(?: [A-Z]{3})?) \| Market cap (\S+) \| Beta (\S+)$/,
     (m, sector, industry, ex, px, cap, beta) => `${sectorZh(sector)} / ${industry} | ${ex} | 股价 ${px} | 市值 ${cap} | Beta ${beta}`],
-  [/^Data basis: annual (\S+)(?: in (\S+))?(?: \+ TTM to (\S+)| \(TTM unavailable: using last fiscal year\))\. Valuation uses (\S+) figures\. As of (\S+)\.$/,
-    (m, years, ccy, ttm, basis, asOf) => `数据口径：${years} 年报` + (ccy ? `，币种 ${ccy}` : "") +
-      (ttm ? `，另加截至 ${ttm} 的 TTM` : "（没有 TTM 数据，用最近一个财年）") + `。估值用 ${basis} 的数据。数据截至 ${asOf}。`],
-  [/^\*\*Company type:\*\* (.+?)\.(?: Not meaningful for this type of company: (.+)\.)?$/,
-    (m, kind, names) => `**公司类型：** ${KIND_ZH[kind] || kind}。` +
-      (names ? `对这类公司没有意义的指标：${names.split(", ").map(x => MEASURE_ZH[x] || x).join("、")}。` : "")],
+  [/^Data basis: annual (\S+)(?: in (\S+))?(?:, converted from (\S+))?(?: \+ TTM to (\S+)( \(two half-years\))?| \(TTM unavailable: using last fiscal year\))\. Valuation uses (\S+) figures\. As of (\S+)\.$/,
+    (m, years, ccy, from, ttm, halves, basis, asOf) => `数据口径：${years} 年报` + (ccy ? `，币种 ${ccy}` : "") +
+      (from ? `（由 ${from} 换算）` : "") +
+      (ttm ? `，另加截至 ${ttm} 的 TTM` + (halves ? "（两个半年）" : "") : "（没有 TTM 数据，用最近一个财年）") +
+      `。估值用 ${basis} 的数据。数据截至 ${asOf}。`],
+  [/^\*\*Company type:\*\* (.+?)\.( Revenue is net of interest expense \(FMP's revenue, which includes interest income, less interest expense\), roughly as banks report it and analysts forecast it; margins, growth and P\/S use it\.)?(?: Not meaningful for this type of company: (.+)\.)?$/,
+    (m, kind, net, names) => `**公司类型：** ${KIND_ZH[kind] || kind}。` +
+      (net ? "营收按扣除利息支出的净额计（FMP 的营收含利息收入，这里减去利息支出），大致和银行自己的口径、分析师预测的口径一致；利润率、增速和 P/S 都用它。" : "") +
+      (names ? `对这类公司没有意义的指标：${measuresZh(names)}。` : "")],
+  [/^\*\*Captive finance arm:\*\* the company lends to its customers and dealers \(vehicle or equipment loans and leases\), and that lender's borrowing is in the consolidated debt\.(?: Not meaningful for this company: (.+)\.)?$/,
+    (m, names) => "**自有金融子公司：** 公司向客户和经销商放贷（车辆或设备贷款和租赁），这块放贷业务的借款算在合并报表的债务里。" +
+      (names ? `对这家公司没有意义的指标：${measuresZh(names)}。` : "")],
   [/^Last column: compound annual growth \(CAGR\) over (\d+) years?, (\S+) to (\S+)\.$/, "最后一列是 $2 至 $3 的 $1 年复合增速（CAGR）。"],
   [/^Price (\S+(?: [A-Z]{3})?), (\S+) fundamentals\.$/, "股价 $1，基于 $2 的财务数据。"],
   [/^(.+), so the (fiscal-year-end|multiple) history is not comparable( and no distribution is shown)?\.$/,
@@ -493,6 +516,8 @@ const ZH_RULES = [
     "今天的未来 12 个月 $1 不是正数，所以今天没有前瞻 $2。"],
   [/^No forward (P\/E|EV\/EBITDA) distribution: EV multiples do not apply to a financial company\.$/,
     "没有前瞻 $1 分布：EV 类倍数不适用于金融公司。"],
+  [/^No forward (P\/E|EV\/EBITDA) distribution: EV multiples are not meaningful for a company with a captive finance arm \(the arm's borrowing is in the enterprise value\)\.$/,
+    "没有前瞻 $1 分布：公司有自有金融子公司，放贷业务的借款算进了企业价值，EV 类倍数没有意义。"],
   [/^No forward (P\/E|EV\/EBITDA) distribution: no net debt or share count for the enterprise value\.$/,
     "没有前瞻 $1 分布：缺少计算企业价值所需的净债务或股数。"],
   [/^No forward (P\/E|EV\/EBITDA) distribution: next-12-month EBITDA is not positive\.$/,
@@ -541,6 +566,13 @@ const ZH_RULES = [
       (dcf ? "：DCF 用了固定默认折现率。" : "。")],
   [/^Statements are in (\S+) and the price in (\S+): the multiples and yields mix the two currencies, and the DCF value per share is in (\S+)\.$/,
     "财报币种是 $1，股价币种是 $2：倍数和收益率混用了两种币种，DCF 的每股价值以 $3 计。"],
+  [/^Statements are in (\S+) and the price in (\S+), and FMP has no exchange rate: the multiples, yields, multiple history, DCF and Altman Z are not computed; Altman Z'' does not use the price and is\.$/,
+    "财报币种是 $1，股价币种是 $2，FMP 又没有汇率：倍数、收益率、历史倍数、DCF 和 Altman Z 都不计算；Altman Z'' 不用股价，照常计算。"],
+  [/^Statements are reported in (\S+); they, the TTM and the analysts' figures FMP gives in \S+ are converted to (\S+) at today's rate, (\S+) (\S+) per (\S+) \((\S+), FMP forex\), so growth rates are in (\S+)\. (The multiple history uses each day's rate\.|FMP had no daily rates: the multiple history uses today's rate too\.)$/,
+    (m, from, to, rate, to2, from2, day, ccy, hist) => `财报以 ${from} 列报；财报、TTM 以及 FMP 以 ${from} 给出的分析师预测都按今天的汇率换算成 ${to}：` +
+      `1 ${from2} = ${rate} ${to2}（${day}，FMP 外汇报价），所以增速是按 ${ccy} 算的。` +
+      (hist.startsWith("The") ? "历史倍数用每天各自的汇率。" : "FMP 没有每日汇率：历史倍数也用今天的汇率。")],
+  [/^FMP gives 0 for (.+) while other periods are not 0: treated as missing\.$/, "FMP 给出的 $1 是 0，但其他期间不是 0：按缺失处理。"],
   [/^Skipped \(not in your FMP plan\): (.+)$/, "已跳过（套餐不含）：$1"],
   [/^Error: (.+)$/, "错误：$1"],
 ];

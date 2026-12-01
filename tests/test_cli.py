@@ -33,7 +33,7 @@ import analyze as A  # noqa: E402
 import facts as F  # noqa: E402
 import fake_fmp  # noqa: E402
 from fmp_client import FMPClient, FMPError, InvalidKey  # noqa: E402
-from test_facts import SAVED, text, validate  # noqa: E402
+from test_facts import SAVED, text, validate, without_added  # noqa: E402
 
 REPORT = "# QUAL - the report as report.render() returns it"
 DEFAULT_CALLS = {"profile": 1, "quote": 1, "income-statement": 2, "balance-sheet-statement": 2,
@@ -254,10 +254,11 @@ class Converter(unittest.TestCase):
         code, stdout, err = run_main(F.main, [str(self.dir / "saved.json"), "-o", str(out)])
         self.assertEqual((code, stdout), (0, ""))
         self.assertEqual(err.strip(), f"({F.FACTS} written to {out})")
-        self.assertEqual(text(json.loads(out.read_text(encoding="utf-8"))), text(self.want))
+        self.assertEqual(text(without_added(json.loads(out.read_text(encoding="utf-8")), self.saved["full"])),
+                         text(self.want))
         code, stdout, err = run_main(F.main, [str(self.dir / "saved.json")])
         self.assertEqual((code, err), (0, ""))
-        self.assertEqual(text(json.loads(stdout)), text(self.want))
+        self.assertEqual(text(without_added(json.loads(stdout), self.saved["full"])), text(self.want))
         self.assertEqual(stdout, F.dumps(json.loads(stdout)) + "\n")
 
     def test_an_fa_2_file_is_written_back_as_it_is(self):

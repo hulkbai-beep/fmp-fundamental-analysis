@@ -250,7 +250,9 @@ class Report(unittest.TestCase):
         self.assertEqual(sorted(notes), ["fee_financial", "financial", "reit", "utility"])
         self.assertEqual(notes["financial"], "**Company type:** Financial company. Not meaningful for "
                                              "this type of company: gross margin, EV/EBITDA, EV / sales, free cash "
-                                             "flow, DCF, Altman Z.")
+                                             "flow, DCF, Altman Z, current ratio, quick ratio, interest coverage, net "
+                                             "debt, net debt / EBITDA, debt / equity, enterprise value, ROIC, "
+                                             "Piotroski F-score.")
 
     def test_sections_1_to_4_as_before(self):
         for name in ("QTRS", "BANK", "TRAP"):
@@ -653,8 +655,8 @@ VARIATIONS = {
         "- Data route: third-party proxy at x.org. Data is not served by FMP directly; spot-check key figures against "
         "company filings.",
         "- Price from the latest quote at 2026-10-30 16:00 New York time.",
-        "- Statements are in JPY and the price in USD: the multiples and yields mix the two currencies, and the DCF "
-        "value per share is in JPY.",
+        "- Statements are in JPY and the price in USD, and FMP has no exchange rate: the multiples, yields, multiple "
+        "history, DCF and Altman Z are not computed; Altman Z'' does not use the price and is.",
         "- Error: price history: timeout"]),
     "profile price": (profile_price, ["- Price from the company profile, which is cached for up to a day (no current "
                                       "quote)."]),

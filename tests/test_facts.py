@@ -28,7 +28,7 @@ import fake_fmp  # noqa: E402
 
 SCHEMA = json.loads((ROOT / "contracts" / f"{F.FACTS}.schema.json").read_text(encoding="utf-8"))
 SAVED = json.loads((ROOT / "tests" / "data" / "saved_8c5ceed.json").read_text(encoding="utf-8"))["cases"]
-SCENARIOS = ("QUAL", "TRAP", "BANK", "EXCH", "UTIL", "QTRS", "ADJE", "REIT")
+SCENARIOS = ("QUAL", "TRAP", "BANK", "EXCH", "UTIL", "QTRS", "ADJE", "REIT", "ADRX", "HALF", "LEND")
 FULL, DOCS = {}, {}   # analyze()'s internal results in their JSON form, and their fa-2.0 documents
 
 # No key, and no code, may hold one of these words (models.piotroski.score is the model's own name for its count).
@@ -81,6 +81,27 @@ def validate(inst, schema=SCHEMA, root=SCHEMA, path="$"):
 
 def jsonable(x):
     return json.loads(json.dumps(x, default=str))
+
+
+# Keys fa-2.0 gained after 8c5ceed (2.x only adds keys), with the value a result saved by v1.x gets for each.
+ADDED_SINCE_8C5CEED = {
+    "company.captive_finance": False, "company.revenue_basis": "reported", "periods.ttm_basis": None,
+    "data_quality.fx": None, "data_quality.suspect_zeros": [],
+}
+
+
+def without_added(doc, saved=None):
+    """The document without the keys added since 8c5ceed. saved: the v1.x result it was built from, which gives
+    each added key its fixed value (ttm_basis is "quarters" when it had a TTM: v1.x summed four quarters)."""
+    doc = copy.deepcopy(doc)
+    for path, value in ADDED_SINCE_8C5CEED.items():
+        *parent, key = path.split(".")
+        node = at(doc, ".".join(parent))
+        if saved is not None:
+            want = "quarters" if path == "periods.ttm_basis" and saved.get("ttm") else value
+            assert node[key] == want, (path, node[key], want)
+        del node[key]
+    return doc
 
 
 def text(doc):
@@ -236,7 +257,8 @@ class Schema(unittest.TestCase):
     def test_version_matches_the_module(self):
         self.assertEqual(SCHEMA["properties"]["contract"]["const"], F.FACTS)
         self.assertEqual(SCHEMA["$id"], F.FACTS)
-        self.assertEqual((F.FACTS, F.METHOD_VERSION), ("fa-2.0", "2.0.0"))
+        self.assertEqual((F.FACTS, F.METHOD_VERSION, F.LEGACY_METHOD_VERSION), ("fa-2.0", "2.1.0", "2.0.0"))
+        self.assertEqual({f["method_version"] for f in DOCS.values()}, {F.METHOD_VERSION})
 
     def test_every_object_always_has_all_its_keys(self):
         def objects(node, path="$"):
@@ -374,9 +396,12 @@ class SavedResults(unittest.TestCase):
     """Full results saved by v1.x still convert: the decision engine converts old runs with this facts.py."""
 
     def test_results_saved_at_8c5ceed_give_the_documents_it_made(self):
+        """The same document, method_version 2.0.0 included, plus only the keys added since (at fixed values)."""
         for case, c in SAVED.items():
             want = dict(c["facts"], generated_at=c["full"]["generated_at"])
-            self.assertEqual(text(F.build(copy.deepcopy(c["full"]))), text(want), case)
+            f = F.build(copy.deepcopy(c["full"]))
+            self.assertEqual(validate(f), [], case)
+            self.assertEqual(text(without_added(f, c["full"])), text(want), case)
 
     def test_the_internal_result_and_a_saved_one_say_the_same(self):
         """forward_bands and last_close of the internal result give the document that price_range gave."""

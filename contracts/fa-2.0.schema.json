@@ -21,8 +21,8 @@
       "required": ["status", "now", "pctile", "p10", "p25", "median", "p75", "p90", "n"],
       "properties": {
         "status": {
-          "description": "ok; now_not_positive: the distribution exists but today's next-twelve-month figure is not positive; short_history: under about 6 months of days with a positive multiple; not_applicable: no EV multiple (financials, or net debt or shares missing); ebitda_not_positive: next-twelve-month EBITDA is not positive; the others as forward_band.status",
-          "enum": ["ok", "now_not_positive", "no_estimates", "share_basis", "price_jump", "short_history", "not_applicable", "ebitda_not_positive"]
+          "description": "ok; now_not_positive: the distribution exists but today's next-twelve-month figure is not positive; short_history: under about 6 months of days with a positive multiple; not_applicable: no EV multiple (financials, a captive finance arm, no exchange rate, or net debt or shares missing); ebitda_not_positive: next-twelve-month EBITDA is not positive; the others as forward_band.status",
+          "enum": ["ok", "now_not_positive", "no_estimates", "share_basis", "price_jump", "no_fx_rate", "short_history", "not_applicable", "ebitda_not_positive"]
         },
         "now": {"description": "today's multiple on next-twelve-month figures", "$ref": "#/$defs/num"},
         "pctile": {
@@ -116,24 +116,32 @@
     "company": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["name", "exchange", "sector", "industry", "kind", "not_meaningful", "statement_currency", "beta", "market_cap", "enterprise_value", "is_etf", "is_adr"],
+      "required": ["name", "exchange", "sector", "industry", "kind", "not_meaningful", "captive_finance", "revenue_basis", "statement_currency", "beta", "market_cap", "enterprise_value", "is_etf", "is_adr"],
       "properties": {
         "name": {"$ref": "#/$defs/str"},
         "exchange": {"$ref": "#/$defs/str"},
         "sector": {"$ref": "#/$defs/str"},
         "industry": {"$ref": "#/$defs/str"},
         "kind": {
-          "description": "financial: banks and insurers; fee_financial: exchanges, data providers and brokers, analysed like other companies",
+          "description": "financial: banks, insurers, card lenders and asset managers that own an insurer; fee_financial: exchanges, data providers, insurance brokers, payment networks and asset managers, analysed like other companies",
           "enum": ["general", "financial", "fee_financial", "reit", "utility"]
         },
         "not_meaningful": {
-          "description": "metrics that mean little for this kind of company; their values are still given",
+          "description": "metrics that mean little for this kind of company (or for an industrial company with a captive finance arm); their values are still given",
           "type": "array",
           "items": {
-            "enum": ["altman", "current_ratio", "dcf", "ev_ebitda", "ev_sales", "fcf", "gross_margin", "pe"]
+            "enum": ["altman", "current_ratio", "dcf", "debt_to_equity", "enterprise_value", "ev_ebitda", "ev_sales", "fcf", "gross_margin", "interest_coverage", "net_debt", "net_debt_to_ebitda", "pe", "piotroski", "quick_ratio", "roic"]
           }
         },
-        "statement_currency": {"$ref": "#/$defs/str"},
+        "captive_finance": {
+          "description": "an industrial company with a captive finance arm (vehicle or equipment loans and leases): the arm's debt is in the consolidated debt, so net debt, the EV multiples, the DCF and Altman Z mix a lender into the company (listed in not_meaningful; no DCF)",
+          "type": "boolean"
+        },
+        "revenue_basis": {
+          "description": "reported: FMP's revenue; net_of_interest_expense: a financial company whose FMP revenue includes its interest income, less interest expense (as banks report revenue and analysts forecast it), in every period, the margins, growth and P/S too",
+          "enum": ["reported", "net_of_interest_expense"]
+        },
+        "statement_currency": {"description": "the currency of the money in this document: the price currency when data_quality.fx says the statements were converted", "$ref": "#/$defs/str"},
         "beta": {"$ref": "#/$defs/num"},
         "market_cap": {"$ref": "#/$defs/num"},
         "enterprise_value": {"$ref": "#/$defs/num"},
@@ -144,12 +152,16 @@
     "periods": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["fiscal_years", "ttm_through", "valuation_basis"],
+      "required": ["fiscal_years", "ttm_through", "ttm_basis", "valuation_basis"],
       "properties": {
         "fiscal_years": {"type": "array", "items": {"$ref": "#/$defs/str"}},
         "ttm_through": {
           "description": "end of the TTM quarter; null without quarterly statements",
           "$ref": "#/$defs/day"
+        },
+        "ttm_basis": {
+          "description": "what the TTM sums: the last four quarters, or the last two half-years (companies that report every six months); null without a TTM",
+          "enum": ["quarters", "half_years", null]
         },
         "valuation_basis": {
           "description": "the period today's multiples, the DCF and net debt use: the TTM, else the latest fiscal year",
@@ -377,8 +389,8 @@
           "required": ["status", "basis", "pe", "ev_ebitda", "ps", "p_fcf", "pb"],
           "properties": {
             "status": {
-              "description": "share_basis: the share count changed basis (a split or a big issue) inside the history; price_jump: the price history has a break. Either makes the history unreliable",
-              "enum": ["ok", "share_basis", "price_jump"]
+              "description": "share_basis: the share count changed basis (a split or a big issue) inside the history; price_jump: the price history has a break. Either makes the history unreliable; no_fx_rate: statements and price in two currencies with no exchange rate, so no history",
+              "enum": ["ok", "share_basis", "price_jump", "no_fx_rate"]
             },
             "basis": {"const": "fiscal_year_end_close"},
             "pe": {"$ref": "#/$defs/vs_history"},
@@ -430,8 +442,8 @@
           "required": ["status", "lookback_years", "from", "to", "history_basis", "pe", "ev_ebitda"],
           "properties": {
             "status": {
-              "description": "no_estimates: fewer than two open fiscal years of consensus",
-              "enum": ["ok", "no_estimates", "share_basis", "price_jump", "short_history"]
+              "description": "no_estimates: fewer than two open fiscal years of consensus; no_fx_rate: statements and price in two currencies with no exchange rate",
+              "enum": ["ok", "no_estimates", "share_basis", "price_jump", "no_fx_rate", "short_history"]
             },
             "lookback_years": {"$ref": "#/$defs/int"},
             "from": {"$ref": "#/$defs/day"},
@@ -507,7 +519,7 @@
           "required": ["status", "fy", "z", "z_zone", "z2", "z2_zone"],
           "properties": {
             "status": {
-              "description": "not_meaningful: computed, but the model was built for industrial companies (financials, REITs, utilities)",
+              "description": "not_meaningful: computed, but the model was built for industrial companies (financials, REITs, utilities, and an industrial company with a captive finance arm)",
               "enum": ["ok", "not_meaningful", "unavailable"]
             },
             "fy": {"$ref": "#/$defs/str"},
@@ -527,8 +539,8 @@
           "required": ["status", "inputs", "value_per_share", "low", "high", "terminal_value_share", "sensitivity"],
           "properties": {
             "status": {
-              "description": "value_not_positive: net debt exceeds the discounted cash flows; skipped_financial: banks and insurers (FCF means little); fcf_not_positive: the starting FCF is not positive; invalid_inputs: the discount rate does not exceed terminal growth",
-              "enum": ["ok", "value_not_positive", "skipped_financial", "fcf_not_positive", "invalid_inputs", "unavailable"]
+              "description": "value_not_positive: net debt exceeds the discounted cash flows; skipped_financial: banks and insurers (FCF means little); skipped_captive_finance: an industrial company with a captive finance arm (its loan book is in the debt and cash flows); no_fx_rate: statements and price in two currencies with no exchange rate; fcf_not_positive: the starting FCF is not positive; invalid_inputs: the discount rate does not exceed terminal growth",
+              "enum": ["ok", "value_not_positive", "skipped_financial", "skipped_captive_finance", "no_fx_rate", "fcf_not_positive", "invalid_inputs", "unavailable"]
             },
             "inputs": {
               "type": ["object", "null"],
@@ -690,16 +702,39 @@
     "data_quality": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["fiscal_years", "ttm", "currency_mismatch", "restricted", "errors", "route"],
+      "required": ["fiscal_years", "ttm", "currency_mismatch", "fx", "suspect_zeros", "restricted", "errors", "route"],
       "properties": {
         "fiscal_years": {"$ref": "#/$defs/int"},
         "ttm": {"type": "boolean"},
         "currency_mismatch": {
-          "description": "set when the statements and the price are in different currencies (ratios that mix them are then off by the exchange rate)",
+          "description": "set when the statements are in another currency than the price and FMP has no exchange rate: the multiples, yields, the history, the forward multiples, the DCF and Altman Z are then null (results saved by v1.x: they mix the two currencies)",
           "type": ["object", "null"],
           "additionalProperties": false,
           "required": ["statements", "price"],
           "properties": {"statements": {"$ref": "#/$defs/str"}, "price": {"$ref": "#/$defs/str"}}
+        },
+        "fx": {
+          "description": "set when the statements were reported in another currency than the price: every amount (statements, TTM, the analysts' figures, the peers') is converted at today's rate, so growth is growth in the reporting currency; the closes behind the multiple history are restated with each day's rate (history false: FMP had no daily rates, today's rate is used throughout)",
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["from", "to", "rate", "date", "history"],
+          "properties": {
+            "from": {"description": "the reporting currency", "$ref": "#/$defs/str"},
+            "to": {"description": "the price currency", "$ref": "#/$defs/str"},
+            "rate": {"description": "units of `to` per unit of `from`", "$ref": "#/$defs/num"},
+            "date": {"$ref": "#/$defs/day"},
+            "history": {"type": "boolean"}
+          }
+        },
+        "suspect_zeros": {
+          "description": "line items FMP gives as exactly 0 while they are not 0 in other periods (FMP fills a field it could not read with 0): treated as missing",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["period", "field"],
+            "properties": {"period": {"$ref": "#/$defs/str"}, "field": {"$ref": "#/$defs/str"}}
+          }
         },
         "restricted": {"description": "FMP endpoints not in the plan", "type": "array", "items": {"type": "string"}},
         "errors": {"description": "requests that failed", "type": "array", "items": {"type": "string"}},

@@ -85,7 +85,8 @@ This is for the user's own browsing; when you analyse a stock, still run `script
 
 1. **Identify the ticker(s).** Use US tickers. The FMP Starter plan covers US listings only;
    for Hong Kong / A-share / other foreign names suggest the US ADR if one exists, otherwise
-   say the plan does not cover it. Share classes may be typed `BRK.B`, `BRK/B` or `brk b`: the scripts
+   say the plan does not cover it. An ADR whose statements are in another currency (TSM in TWD, NVO in DKK) is
+   converted to the price currency at FMP's exchange rate (the Data basis line says "converted from"). Share classes may be typed `BRK.B`, `BRK/B` or `brk b`: the scripts
    turn them into FMP's `BRK-B`. A foreign suffix (`SHOP.TO`, `0700.HK`, `VOD.L`) is refused with a hint.
 2. **Run the analysis** (paths are relative to this skill's directory):
    ```
@@ -112,8 +113,9 @@ This is for the user's own browsing; when you analyse a stock, still run `script
    For one version `--contract out.json` still writes the fa-2.0 document (deprecated: fa-1.1 was removed), and
    `--iv` and `--no-insider` are accepted and ignored (hidden from `--help`); each prints a note to stderr.
 3. **Check the header and "Data notes"** first: the Data basis line (fiscal years, statement currency, TTM or not,
-   which period the valuation uses, the as-of date), the Company type note if there is one, the price source, the
-   Treasury date, a currency mismatch and which endpoints the plan skipped. Mention material gaps in the report.
+   which period the valuation uses, the as-of date), the Company type or Captive finance arm note if there is one,
+   the price source, the Treasury date, a currency conversion (or a mismatch with no exchange rate), zeros FMP filled
+   in, and which endpoints the plan skipped. Mention material gaps in the report.
 4. **Sanity-check the DCF inputs.** The default discount rate is CAPM: the latest 10-year
    Treasury yield + the company's beta x FMP's US equity risk premium, kept within 7-13%
    (the DCF table prints the inputs and the Treasury date; it falls back to a fixed 9% when the
@@ -131,11 +133,14 @@ This is for the user's own browsing; when you analyse a stock, still run `script
 The report (`scripts/facts_report.py` renders it from the fa-2.0 document) has these parts, in this order:
 
 - **`# TICKER - Name`**, then one line: sector / industry | exchange | price | market cap | beta, and the
-  **Data basis** line: the fiscal years and statement currency, the TTM end date (or "TTM unavailable"), which
+  **Data basis** line: the fiscal years and statement currency (and the reporting currency it was converted from),
+  the TTM end date (or "TTM unavailable"; "two half-years" for companies that report every six months), which
   period today's multiples and the DCF use, and the as-of date.
 - **Company type** (only for a financial company, a fee-based financial, a REIT or a utility): names the measures
-  that are not meaningful for that type; their values are still printed. Say they do not apply rather than
-  reading them.
+  that are not meaningful for that type, and says when a financial company's revenue is net of interest expense;
+  their values are still printed. Say they do not apply rather than reading them. **Captive finance arm** (Ford,
+  GM, Toyota, Deere, Caterpillar and others with a lending arm): the same for net debt, the EV multiples, the DCF
+  and Altman Z.
 - **1. Growth**: revenue, gross profit, operating income, net income, diluted EPS, free cash flow and diluted shares
   per fiscal year (and TTM), the YoY rows, and the CAGR over the years shown.
 - **2. Profitability & returns**: gross, operating, net, EBITDA and FCF margins, R&D % revenue, ROE, ROA, ROIC
@@ -181,7 +186,9 @@ The report (`scripts/facts_report.py` renders it from the fa-2.0 document) has t
   key events, and the 1M / 3M / YTD / 1Y price performance of the company, its industry and sector
   (equal-weighted) and the S&P 500.
 - **Data notes**: the data route, the price source and time, the Treasury date and risk premium (or the fixed 9%
-  default), a statement / price currency mismatch, endpoints the plan skipped, errors, API calls and the source.
+  default), the exchange rate the statements were converted at (or a currency mismatch with no rate, when nothing
+  that mixes the two currencies is computed), zeros FMP filled in that are treated as missing, endpoints the plan
+  skipped, errors, API calls and the source.
 
 ## How to present the facts
 
@@ -240,7 +247,7 @@ Use headers and short tables; keep it skimmable. Numbers come from the script ou
    that matter for this business, with dates.
 7. **Quality scores** - Piotroski (tests passed, and which failed) and Altman Z / Z'' with their zones and cut-offs.
 8. **Limits of the data** - missing figures and why, and the approximations that matter here (estimates on an
-   adjusted basis, a currency mismatch, a short history, a DCF dominated by its terminal value).
+   adjusted basis, a currency conversion at today's rate, a short history, a DCF dominated by its terminal value).
 9. **Data notes** - source (FMP's official API; if the document was saved by an older run that went through a
    third-party proxy, say so), period basis (TTM or fiscal year), Treasury/macro data dates, any data the plan did
    not include, and a one-line reminder that these are facts and standard models, not investment advice: the

@@ -517,19 +517,22 @@ function drawRange(el, w) {
 
 // A stat tile: its label, the document's value (n/a when there is none) and a note under it: the period or unit
 // of the value, or why there is none. A measure the document marks as not meaningful for this type of company
-// (company.not_meaningful) shows n/a, even though the document still carries its value.
+// (company.not_meaningful) shows n/a, even though the document still carries its value, and so does anything that
+// sets the price against statements in another currency when FMP has no exchange rate.
 const tile = (label, [value, note]) => `<div class="stat"><div class="k">${esc(label)}</div>` +
   `<div class="v">${esc(value)}</div>${note ? `<div class="n">${esc(note)}</div>` : ""}</div>`;
 
 function tiles(d, pr) {
   const c = d.company || {}, now = d.valuation?.now || {}, fw = d.valuation?.forward || {}, m = d.models || {};
   const nm = new Set(c.not_meaningful || []), basis = d.periods?.valuation_basis || "";
-  const kind = ["n/a", t("na_kind")];
+  // an industrial company's not-meaningful measures all come from its captive finance arm
+  const kind = ["n/a", c.captive_finance && (c.kind || "general") === "general" ? t("na_captive") : t("na_kind")];
+  const noFx = d.data_quality?.currency_mismatch && d.method_version !== "2.0.0" ? ["n/a", t("na_no_fx")] : null;
   // today's multiples and yields use the valuation basis period (the TTM, else the latest fiscal year)
-  const pe = nm.has("pe") ? kind : now.pe != null ? [mult(now.pe), basis]
-    : ["n/a", now.earnings_yield != null && now.earnings_yield <= 0 ? t("na_loss") : ""];
-  const ev = nm.has("ev_ebitda") ? kind : [mult(now.ev_ebitda), now.ev_ebitda != null ? basis : ""];
-  const fcf = nm.has("fcf") ? kind : [pct(now.fcf_yield), now.fcf_yield != null ? basis : ""];
+  const pe = nm.has("pe") ? kind : noFx || (now.pe != null ? [mult(now.pe), basis]
+    : ["n/a", now.earnings_yield != null && now.earnings_yield <= 0 ? t("na_loss") : ""]);
+  const ev = nm.has("ev_ebitda") ? kind : noFx || [mult(now.ev_ebitda), now.ev_ebitda != null ? basis : ""];
+  const fcf = nm.has("fcf") ? kind : noFx || [pct(now.fcf_yield), now.fcf_yield != null ? basis : ""];
   const roic = last(d.metrics?.roic);
   const g = d.growth || {}, cagr = g.cagr?.revenue;
   const growth = cagr != null ? [pct(cagr), `${txt(g.from)}-${txt(g.to)}`] : ["n/a", g.years ? "" : t("na_short")];
@@ -538,17 +541,20 @@ function tiles(d, pr) {
   const ntm = fw.ntm, fys = ntm?.fys || [];
   const w = ntm && ntm.weight != null && fys.length === 2 && fys.every(y => y != null) ? Math.round(ntm.weight * 100)
     : null;
-  const fpe = nm.has("pe") ? kind : !ntm ? ["n/a", t("na_no_est")] : fw.pe_ntm == null ? ["n/a", t("na_ntm_eps")]
-    : [mult(fw.pe_ntm), w == null ? "" : `${w}% FY${fys[0]} + ${100 - w}% FY${fys[1]}`];
+  const fpe = nm.has("pe") ? kind : !ntm ? ["n/a", t("na_no_est")] : noFx
+    || (fw.pe_ntm == null ? ["n/a", t("na_ntm_eps")]
+      : [mult(fw.pe_ntm), w == null ? "" : `${w}% FY${fys[0]} + ${100 - w}% FY${fys[1]}`]);
   const dcf = m.dcf || {}, vps = dcf.value_per_share;
   const dcfNote = { fcf_not_positive: t("na_dcf_fcf"), invalid_inputs: t("na_dcf_inputs"),
-    skipped_financial: t("na_dcf_financial") }[dcf.status] || "";
+    skipped_financial: t("na_dcf_financial"), skipped_captive_finance: t("na_captive"),
+    no_fx_rate: t("na_no_fx") }[dcf.status] || "";
   // the DCF value per share is in the statements' currency
   const dcfValue = nm.has("dcf") ? kind : vps == null ? ["n/a", dcfNote]
     : [perShare(vps), dcf.status === "value_not_positive" ? t("na_dcf_negative") : c.statement_currency];
   return tile(t("s_pe"), pe) + tile(t("s_ev"), ev) + tile(t("s_fcfy"), fcf) +
-    tile(t("s_roic"), [pct(roic), roic != null ? last(d.statements?.period) || "" : ""]) + tile(t("s_cagr"), growth) +
-    tile(t("s_pio"), pio ? [`${txt(pio.score)} / ${txt(pio.out_of)}`, pio.fy || ""] : ["n/a", t("na_short")]) +
+    tile(t("s_roic"), nm.has("roic") ? kind : [pct(roic), roic != null ? last(d.statements?.period) || "" : ""]) +
+    tile(t("s_cagr"), growth) + tile(t("s_pio"), nm.has("piotroski") ? kind
+      : pio ? [`${txt(pio.score)} / ${txt(pio.out_of)}`, pio.fy || ""] : ["n/a", t("na_short")]) +
     tile(t("s_fpe"), fpe) + tile(t("s_dcf"), dcfValue) + (pr ? rangeTiles(pr) : "");
 }
 
