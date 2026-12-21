@@ -6,7 +6,7 @@ Offline tests of the command line (scripts/analyze.py and the scripts/facts.py c
 
 v2.0 writes one document, fa-2.0: --json, --facts and the deprecated --contract all write it, stdout is the
 report alone (facts_report.py, tested in test_facts_report.py) and notes go to stderr. Without peers and
---macro an analysis makes 14 API calls; --macro also fetches the returns and the Treasury curve 3M and 1Y ago
+--macro an analysis makes 15 API calls; --macro also fetches the returns and the Treasury curve 3M and 1Y ago
 for its section. The page gets the same document and report, and beside them its price chart's daily bars (one
 more API call, made only for the page) and its price ranges (ui/price_range.py, tested in test_price_range.py).
 """
@@ -32,12 +32,13 @@ sys.path.insert(0, str(ROOT / "ui"))
 import analyze as A  # noqa: E402
 import facts as F  # noqa: E402
 import fake_fmp  # noqa: E402
-from fmp_client import FMPClient, FMPError, InvalidKey  # noqa: E402
+from fmp_client import FMPClient, FMPError, InvalidKey, RestrictedEndpoint  # noqa: E402
 from test_facts import SAVED, text, validate, without_added  # noqa: E402
 
 REPORT = "# QUAL - the report as report.render() returns it"
+# of QTRS, whose quarterly statements are in the plan like its annual ones
 DEFAULT_CALLS = {"profile": 1, "quote": 1, "income-statement": 2, "balance-sheet-statement": 2,
-                 "cash-flow-statement": 2, "analyst-estimates": 1, "historical-price-eod/light": 1,
+                 "cash-flow-statement": 2, "analyst-estimates": 1, "earnings": 1, "historical-price-eod/light": 1,
                  "treasury-rates": 1, "market-risk-premium": 1, "historical-sector-pe": 1, "historical-industry-pe": 1}
 MACRO_CALLS = dict(DEFAULT_CALLS, **{"treasury-rates": 3, "historical-price-eod/light": 2,
                                      "historical-sector-performance": 1, "historical-industry-performance": 1,
@@ -167,40 +168,67 @@ class Outputs(unittest.TestCase):
 
 
 class Calls(unittest.TestCase):
-    def test_the_default_analysis_makes_14_calls(self):
+    def test_the_default_analysis_makes_15_calls(self):
         client, log = recording_client()
         with mock.patch.object(A, "FMPClient", client):
-            r = A.analyze(A.parse_args(["QUAL", "--peers", "none"]))
-        self.assertEqual((len(log), r["meta"]["network_calls"]), (14, 14))
+            r = A.analyze(A.parse_args(["QTRS", "--peers", "none"]))
+        self.assertEqual((len(log), r["meta"]["network_calls"]), (15, 15))
         self.assertEqual(dict(collections.Counter(e for e, _ in log)), DEFAULT_CALLS)
-        self.assertEqual([p["symbol"] for e, p in log if e == "historical-price-eod/light"], ["QUAL"])  # no SPY
+        self.assertEqual([p["symbol"] for e, p in log if e == "historical-price-eod/light"], ["QTRS"])  # no SPY
+        # eight quarters: the four before a quarter whose cash flow statement FMP does not have yet
+        self.assertEqual({p["limit"] for e, p in log if p.get("period") == "quarter"}, {8})
         points = r["market"]["rates"]["points"]
         self.assertEqual([k for k, v in points.items() if v], ["now", "1M ago"])
         self.assertNotIn("returns", r["market"]["sector"])
 
+    def test_a_plan_without_quarterly_statements(self):
+        """Each of the three is asked for twice, the second time for the five quarters some plans stop at; the data
+        notes name it once."""
+        client, log = recording_client()
+        with mock.patch.object(A, "FMPClient", client):
+            r = A.analyze(A.parse_args(["QUAL", "--peers", "none"]))
+        statements = ("income-statement", "balance-sheet-statement", "cash-flow-statement")
+        self.assertEqual(dict(collections.Counter(e for e, _ in log)),
+                         dict(DEFAULT_CALLS, **{e: 3 for e in statements}))
+        self.assertEqual(r["meta"]["restricted"], sorted(f"{e} (period=quarter, limit=8)" for e in statements))
+        self.assertIsNone(r["ttm"])
+
+    def test_a_plan_that_stops_at_five_quarters(self):
+        """The shorter history is enough for the TTM and leaves no note."""
+        client, _ = recording_client()
+
+        class FiveQuarters(client):
+            def _fetch(self, endpoint, params):
+                if params.get("limit") == 8:
+                    raise RestrictedEndpoint(f"{endpoint}: not included in your plan (limit)")
+                return super()._fetch(endpoint, params)
+        with mock.patch.object(A, "FMPClient", FiveQuarters):
+            r = A.analyze(A.parse_args(["QTRS", "--peers", "none"]))
+        self.assertEqual((r["ttm"]["ttm_basis"], r["meta"]["restricted"]), ("quarters", []))
+
     def test_macro_still_fetches_the_returns_and_the_full_treasury_curve(self):
         client, log = recording_client()
         with mock.patch.object(A, "FMPClient", client), mock.patch.object(A.R, "render", return_value=REPORT) as rd:
-            doc, report = A.run(A.parse_args(["QUAL", "--peers", "none", "--macro"]))
+            doc, report = A.run(A.parse_args(["QTRS", "--peers", "none", "--macro"]))
         self.assertEqual(dict(collections.Counter(e for e, _ in log)), MACRO_CALLS)
-        self.assertEqual(len(log), 25)
-        self.assertEqual(sorted(p["symbol"] for e, p in log if e == "historical-price-eod/light"), ["QUAL", "SPY"])
+        self.assertEqual(len(log), 26)
+        self.assertEqual(sorted(p["symbol"] for e, p in log if e == "historical-price-eod/light"), ["QTRS", "SPY"])
         self.assertEqual(report, REPORT)
         (f,), kw = rd.call_args
-        self.assertEqual((f, kw["calls"]), (doc, (25, 0)))
+        self.assertEqual((f, kw["calls"]), (doc, (26, 0)))
         md = kw["macro_md"]
         self.assertTrue(md.startswith("### Treasury yields"))
         for part in ("1M ago (", "3M ago (", "1Y ago (", "### Policy rate", "### Price performance",
-                     "Price performance to ", "| QUAL |", "| Industry (equal-weight) |", "| S&P 500 (SPY) |"):
+                     "Price performance to ", "| QTRS |", "| Industry (equal-weight) |", "| S&P 500 (SPY) |"):
             self.assertIn(part, md)
         self.assertNotIn("n/a", md.split("### Price performance")[1])   # every return was computed
 
     def test_run_reports_on_the_document(self):
         with mock.patch.object(A, "FMPClient", fake_fmp.FakeClient), \
                 mock.patch.object(A.R, "render", return_value=REPORT) as rd:
-            doc, report = A.run(A.parse_args(["QUAL", "--peers", "none"]))
+            doc, report = A.run(A.parse_args(["QTRS", "--peers", "none"]))
         self.assertEqual(report, REPORT)
-        rd.assert_called_once_with(doc, macro_md=None, calls=(14, 0))
+        rd.assert_called_once_with(doc, macro_md=None, calls=(15, 0))
         self.assertEqual(validate(doc), [])
 
 
@@ -356,7 +384,7 @@ class Page(unittest.TestCase):
         for name, run in (("cli", A.run), ("page", A.run_page)):
             client, logs[name] = recording_client()
             with mock.patch.object(A, "FMPClient", client), mock.patch.object(A.R, "render", return_value=REPORT):
-                out = run(A.parse_args(["QUAL", "--peers", "none"]))
+                out = run(A.parse_args(["QTRS", "--peers", "none"]))
             self.assertEqual(len(out), 2 if name == "cli" else 3)
             if name == "page":
                 self.assertEqual(set(out[2]), {"prices", "candles", "candles_note", "change_pct"})
@@ -364,7 +392,7 @@ class Page(unittest.TestCase):
         self.assertEqual(dict(collections.Counter(e for e, _ in logs["page"])),
                          dict(DEFAULT_CALLS, **{"historical-price-eod/full": 1}))
         (params,) = [p for e, p in logs["page"] if e == "historical-price-eod/full"]
-        self.assertEqual(params["symbol"], "QUAL")
+        self.assertEqual(params["symbol"], "QTRS")
 
     def test_the_quote_updates_the_last_bar_but_never_decides_alone(self):
         """apply_quote(): the quote's price is today's close and today's bar's close, widening its high and low;

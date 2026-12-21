@@ -19,13 +19,13 @@ const UI = {
     notice_proxy: host => `数据来自 <b>FMP 第三方代理接口</b>（${host}），不是 FMP 官方服务器。重要数字请对照公司财报核实。`,
     notice_no_route: "这份数据没有记录是从 FMP 官方接口还是第三方代理取得的。重要数字请对照公司财报核实。",
     as_of: "截至", mcap: "市值", px_time: s => `报价 ${s} 美东`,
-    s_pe: "P/E", s_ev: "EV/EBITDA", s_fcfy: "FCF 收益率", s_roic: "ROIC", s_cagr: "营收 CAGR", s_pio: "Piotroski",
+    s_pe: "P/E", s_pe_op: v => `按经营利润 ${v}`, s_ev: "EV/EBITDA", s_fcfy: "FCF 收益率", s_roic: "ROIC", s_cagr: "营收 CAGR", s_pio: "Piotroski",
     s_fpe: "前瞻 P/E（未来 12 个月）", s_dcf: "DCF 每股价值",
     // why a tile shows n/a (or a value that is not positive)
     na_kind: "对这类公司没有意义", na_loss: "盈利不为正", na_short: "至少需要 2 个财年",
     na_no_est: "需要本财年和下一财年的分析师预期", na_ntm_eps: "未来 12 个月 EPS 不为正或缺失",
     na_dcf_negative: "不为正：净债务超过现金流折现值", na_dcf_financial: "金融类公司不计算",
-    na_dcf_fcf: "起始 FCF 不为正", na_dcf_inputs: "折现率必须高于永续增速",
+    na_dcf_fcf: "起始 FCF 不为正", na_dcf_nofcf: "没有这一期的自由现金流", na_dcf_inputs: "折现率必须高于永续增速",
     na_captive: "有自有金融子公司，没有意义", na_no_fx: "财报和股价币种不同，又没有汇率",
     no_report: "没有文字报告。", full_report: "完整文字报告（英文原文）",
     // the price chart and the price ranges: only the page shows them (not part of fa-2.0 or the report)
@@ -147,12 +147,13 @@ const UI = {
     notice_proxy: host => `Data comes from a <b>third-party FMP proxy</b> (${host}), not FMP's official server. Verify key figures against company filings.`,
     notice_no_route: "This data does not say whether it came from FMP's official API or a third-party proxy. Verify key figures against company filings.",
     as_of: "as of", mcap: "Mkt cap", px_time: s => `Quote ${s} ET`,
-    s_pe: "P/E", s_ev: "EV/EBITDA", s_fcfy: "FCF yield", s_roic: "ROIC", s_cagr: "Revenue CAGR", s_pio: "Piotroski",
+    s_pe: "P/E", s_pe_op: v => `${v} on operating profit`, s_ev: "EV/EBITDA", s_fcfy: "FCF yield", s_roic: "ROIC", s_cagr: "Revenue CAGR", s_pio: "Piotroski",
     s_fpe: "Forward P/E (next 12 months)", s_dcf: "DCF value / share",
     na_kind: "not meaningful for this type of company", na_loss: "earnings not positive", na_short: "needs at least 2 fiscal years",
     na_no_est: "needs analyst estimates for the current and next fiscal years", na_ntm_eps: "next-12-month EPS not positive or missing",
     na_dcf_negative: "not positive: net debt exceeds the discounted cash flows", na_dcf_financial: "not computed for a financial company",
-    na_dcf_fcf: "starting FCF not positive", na_dcf_inputs: "discount rate must exceed terminal growth",
+    na_dcf_fcf: "starting FCF not positive", na_dcf_nofcf: "no free cash flow for the period",
+    na_dcf_inputs: "discount rate must exceed terminal growth",
     na_captive: "not meaningful with a captive finance arm", na_no_fx: "statements in another currency, no exchange rate",
     no_report: "No report text.", full_report: "Full text report",
     chart_title: "Share price", chart_daily: "Daily candles", chart_weekly: "Weekly candles", chart_close: "Daily closes", chart_aria: "Share price candlestick chart",
@@ -309,6 +310,7 @@ const ZH_EXACT = new Map(Object.entries({
   "Capex % revenue": "资本开支占营收", "FCF / net income": "FCF / 净利润", "Stock comp % revenue": "股权激励占营收",
   "Buybacks": "回购", "Dividends": "分红", "Share count YoY": "股数同比",
   // valuation measures
+  "P/E on operating profit": "P/E（按经营利润）",
   "Enterprise value": "企业价值", "EV / sales": "EV / 营收", "Earnings yield": "盈利收益率", "FCF yield": "FCF 收益率",
   "Dividend yield (cash paid)": "股息率（实付现金）",
   "Shareholder yield (div + buyback - issuance)": "股东回报率（分红 + 回购 - 增发）",
@@ -334,6 +336,8 @@ const ZH_EXACT = new Map(Object.entries({
   "Financial-sector company: an FCF-based DCF is not meaningful, so none is computed.":
     "金融类公司：基于自由现金流的 DCF 没有意义，所以不计算。",
   "Starting FCF is not positive; DCF not applicable.": "起始 FCF 不是正数，DCF 不适用。",
+  "FMP has no free cash flow for the period the valuation uses, so no DCF is computed.":
+    "FMP 没有估值所用这一期的自由现金流，所以不计算 DCF。",
   "Industrial company with a captive finance arm: its loan book's debt and cash flows are in the consolidated figures, so an FCF-based DCF is not meaningful and none is computed.":
     "有自有金融子公司的工业企业：放贷业务的债务和现金流都在合并报表里，基于自由现金流的 DCF 没有意义，所以不计算。",
   "The statements are in another currency than the price and FMP has no exchange rate, so no DCF is computed.":
@@ -428,6 +432,17 @@ const HISTORY_ZH = {
   "The statements are in another currency than the price and FMP has no exchange rate":
     "财报和股价是两种币种，FMP 又没有汇率",
 };
+// Why the forward P/E's history uses diluted EPS for the reported years (facts_report.py EPS_REASONS).
+const EPS_REASONS_ZH = {
+  "the company reports in another currency than its price, and FMP does not say which one its quarterly EPS list is in":
+    "公司财报和股价是两种币种，FMP 又没有说明每季 EPS 用的是哪一种",
+  "FMP gave no quarterly EPS announcements for the company": "FMP 没给出这家公司每季公布的 EPS",
+  "FMP's list of the quarterly EPS the company announced has gaps": "FMP 的每季 EPS 列表有缺口",
+  "there is no analysts' figure for the last reported year to check the announced EPS against":
+    "没有分析师对最近一个已公布财年的数字，没法核对公司公布的 EPS",
+  "the quarterly EPS the company announced does not add up to the analysts' figure for the last reported year":
+    "公司每季公布的 EPS 加起来，和分析师对最近一个已公布财年的数字对不上",
+};
 // FMP economic-calendar event names (period suffix removed, lower-cased) for the key US releases.
 const EVENTS = {
   "fed interest rate decision": "美联储利率决议", "fomc minutes": "FOMC 会议纪要",
@@ -462,6 +477,10 @@ const ZH_RULES = [
       (from ? `（由 ${from} 换算）` : "") +
       (ttm ? `，另加截至 ${ttm} 的 TTM` + (halves ? "（两个半年）" : "") : "（没有 TTM 数据，用最近一个财年）") +
       `。估值用 ${basis} 的数据。数据截至 ${asOf}。`],
+  [/^Method version (\S+)\.$/, "方法版本：$1。"],
+  [/^\*\*Newest cash flow statement missing:\*\* FMP has the income statement to (\S+) but not the cash flow statement yet, so (?:the figures stop at (\S+)|(.+) has no free cash flow figures)\.$/,
+    (m, end, used, fy) => `**最新一期缺现金流量表：** FMP 已有截至 ${end} 的利润表，还没有现金流量表，所以` +
+      (used ? `这里的数据只到 ${used}。` : ` ${fy} 没有自由现金流数据。`)],
   [/^\*\*Company type:\*\* (.+?)\.( Revenue is net of interest expense \(FMP's revenue, which includes interest income, less interest expense\), roughly as banks report it and analysts forecast it; margins, growth and P\/S use it\.)?(?: Not meaningful for this type of company: (.+)\.)?$/,
     (m, kind, net, names) => `**公司类型：** ${KIND_ZH[kind] || kind}。` +
       (net ? "营收按扣除利息支出的净额计（FMP 的营收含利息收入，这里减去利息支出），大致和银行自己的口径、分析师预测的口径一致；利润率、增速和 P/S 都用它。" : "") +
@@ -474,6 +493,12 @@ const ZH_RULES = [
   [/^(.+), so the (fiscal-year-end|multiple) history is not comparable( and no distribution is shown)?\.$/,
     (m, why, which, none) => HISTORY_ZH[why] ? `${HISTORY_ZH[why]}，${which === "multiple" ? "" : "财年末的"}历史倍数没法比` +
       (none ? "，所以不显示分布" : "") + "。" : m],
+  [/^\*\*Non-operating items:\*\* (?:(\S+) of the (\S+) pre-tax profit of (\S+) \((\S+)\) came from items outside operating income \(for example gains on investments, a share in other companies' profits, interest income or a one-time payment\)|items outside operating income \(for example losses on investments, a write-down or a one-time charge\) took (\S+) off the (\S+) pre-tax profit, leaving (\S+))\. (?:Without them(?:, and with tax at (\S+) instead of the reported (\S+),)? the P\/E is (\S+), not (\S+)|Without them there is no profit, so no P\/E)\.$/,
+    (m, gain, p1, profit, share, loss, p2, left, rate, tax, pe, was) => "**营业外项目：** " +
+      (gain ? `${p1} 税前利润 ${profit} 里有 ${gain}（${share}）来自营业利润以外的项目（比如投资收益、联营公司的利润、利息收入或一次性收款）。`
+        : `营业利润以外的项目（比如投资亏损、减值或一次性费用）让 ${p2} 税前利润少了 ${loss}，剩 ${left}。`) +
+      (pe ? `不算这些${rate ? `，并且税率按 ${rate} 算（公布的是 ${tax}）` : ""}，P/E 是 ${pe}，不是 ${was}。`
+        : "不算这些就没有利润，也就没有 P/E。")],
   // quality scores
   [/^\*\*Piotroski F-score (\S+): (\d+) \/ (\d+)\*\* \(tests passed \/ tests with data\)$/,
     "**Piotroski F-score $1：$2 / $3**（通过的检验项 / 有数据的检验项）"],
@@ -522,6 +547,14 @@ const ZH_RULES = [
     "没有前瞻 $1 分布：缺少计算企业价值所需的净债务或股数。"],
   [/^No forward (P\/E|EV\/EBITDA) distribution: next-12-month EBITDA is not positive\.$/,
     "没有前瞻 $1 分布：未来 12 个月 EBITDA 不是正数。"],
+  [/^No forward (P\/E|EV\/EBITDA) distribution: the analysts' EBITDA is on another basis than the company's \(see below\)\.$/,
+    "没有前瞻 $1 分布：分析师的 EBITDA 和公司的口径不同（见下）。"],
+  [/^Reported EPS here is the quarterly EPS the company announced, added up \((\S+): (\S+), against diluted EPS of (\S+)\)\. Analysts forecast on the same, often adjusted, basis, so today's multiple and its history compare like with like\.$/,
+    "这里已公布财年的 EPS 是公司每季公布的 EPS 加总（$1：$2，同年稀释 EPS 是 $3）。分析师预测的也是这个口径（多为调整后），所以当前倍数和历史可以直接比。"],
+  [/^Reported EPS here is diluted EPS from the income statement, because (.+)\.$/,
+    (m, why) => EPS_REASONS_ZH[why] ? `这里已公布财年的 EPS 是利润表里的稀释 EPS，因为${EPS_REASONS_ZH[why]}。` : m],
+  [/^Analysts' (\S+) EBITDA \((\S+)\) differs from the company's operating income plus D&A \((\S+)\) by (\S+), so they measure something else \(for example before stock-based compensation, or before a media company's content amortization\): the forward EV\/EBITDA above does not compare with the EV\/EBITDA in section 5\.$/,
+    "分析师对 $1 的 EBITDA（$2）和公司的营业利润加折旧摊销（$3）相差 $4，说明两者算的不是一回事（比如不扣股权激励，或者媒体公司加回了内容摊销）：上面的前瞻 EV/EBITDA 不能和第 5 节的 EV/EBITDA 比。"],
   [/^Not enough positive-(earnings|EBITDA) price history for a forward (P\/E|EV\/EBITDA) distribution \(needs about 6 months\)\.$/,
     (m, base, k) => `${base === "earnings" ? "盈利" : "EBITDA "}为正的历史股价数据不够（约需 6 个月），算不了前瞻 ${k} 分布。`],
   [/^Analysts' (\S+) EPS \((\S+)\) differs from reported diluted EPS \((\S+)\) by (\S+): the estimates may be on an adjusted \(non-GAAP\) basis, while the P\/E history uses reported EPS for reported years\.$/,
@@ -572,6 +605,9 @@ const ZH_RULES = [
     (m, from, to, rate, to2, from2, day, ccy, hist) => `财报以 ${from} 列报；财报、TTM 以及 FMP 以 ${from} 给出的分析师预测都按今天的汇率换算成 ${to}：` +
       `1 ${from2} = ${rate} ${to2}（${day}，FMP 外汇报价），所以增速是按 ${ccy} 算的。` +
       (hist.startsWith("The") ? "历史倍数用每天各自的汇率。" : "FMP 没有每日汇率：历史倍数也用今天的汇率。")],
+  [/^EBITDA leaves out content amortization \((\S+): (\S+)\), which FMP counts as D&A: films and programmes are a media company's running cost\.$/,
+    "EBITDA 没有加回内容摊销（$1：$2）；FMP 把它算在折旧摊销里，但影视内容是媒体公司的日常成本。"],
+  [/^FMP has no full D&A for (\S+): EBITDA uses that of (\S+)\.$/, "FMP 没有 $1 完整的折旧摊销，EBITDA 用的是 $2 的折旧摊销。"],
   [/^FMP gives 0 for (.+) while other periods are not 0: treated as missing\.$/, "FMP 给出的 $1 是 0，但其他期间不是 0：按缺失处理。"],
   [/^Skipped \(not in your FMP plan\): (.+)$/, "已跳过（套餐不含）：$1"],
   [/^Error: (.+)$/, "错误：$1"],

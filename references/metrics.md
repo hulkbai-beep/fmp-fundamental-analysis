@@ -36,6 +36,9 @@ marks one.
 
 | Metric | Formula |
 |---|---|
+| EBIT | operating income |
+| EBITDA | operating income + depreciation & amortization (D&A) |
+| Items outside operating income | pre-tax income + interest expense - operating income |
 | Gross / operating / net / EBITDA / FCF margin | item / revenue |
 | R&D % revenue | R&D expense / revenue |
 | ROE | net income / average shareholders' equity (n/a if equity <= 0) |
@@ -43,8 +46,25 @@ marks one.
 | ROIC | operating income x (1 - effective tax rate) / average invested capital |
 | Invested capital | total debt + shareholders' equity - cash & short-term investments |
 
-Effective tax rate = tax / pre-tax income when between 0 and 50%, otherwise 21%. The averages use this year's and
-last year's balance (the first year shown, and the TTM, use one balance).
+Effective tax rate = tax / pre-tax income (`metrics.effective_tax_rate`). 21% is used instead when the rate is outside
+0-50% (a one-time tax item) or there is no pre-tax profit. The averages use this year's and last year's balance (the
+first year shown, and the TTM, use one balance).
+
+**EBITDA is worked out from operating income, not taken from FMP.** FMP's own `ebit` and `ebitda` fields start from
+pre-tax income, so they also hold gains and losses on investments, interest income and one-time payments, and so do
+FMP's ready-made ratios (Alphabet's twelve months to September 2026: 318.7B in FMP's field, 185.0B from operations).
+- D&A is the income statement's figure, or the cash flow statement's where that one is 0 or missing; the TTM adds each
+  quarter's own.
+- Media companies (FMP's Entertainment and Broadcasting industries): FMP's D&A also holds the amortization of films,
+  series and programmes, which is their running cost (98% of Netflix's). The company's own cash flow statement
+  (`cash-flow-statement-as-reported`) gives the two lines apart; when they add up to FMP's figure, EBITDA takes only
+  the first and `content_amortization` holds the second. A period whose own statement lacks the line is split like the
+  latest one that has it. Nothing is taken out for a company that gives no such line, or that FMP files under another
+  industry (Amazon, Sony, Bilibili).
+- D&A that FMP does not have for the last fiscal year or for a quarter of the TTM is taken from the fiscal year before
+  (`data_quality.borrowed_depreciation`); not for a media company.
+- A financial company keeps FMP's EBIT and EBITDA: its operating income is after interest expense, which is its cost
+  of sales.
 
 - ROE rises with leverage and with buybacks that shrink equity; ROIC counts debt and equity together, so leverage
   moves it less.
@@ -62,7 +82,7 @@ last year's balance (the first year shown, and the TTM, use one balance).
 | Debt / equity | total debt / equity | n/a when equity <= 0 |
 | Current ratio | current assets / current liabilities | below 1 is common where customers pay before suppliers are paid (fast inventory turns) |
 | Quick ratio | (current assets - inventory) / current liabilities | |
-| Interest coverage | EBIT / interest expense | n/a without interest expense |
+| Interest coverage | EBIT (operating income) / interest expense | n/a without interest expense |
 
 Negative equity comes either from buybacks (which reduce equity) or from accumulated losses; retained earnings and
 the buyback history show which.
@@ -76,7 +96,7 @@ the buyback history show which.
 | Capex % revenue | | low for asset-light businesses, high for manufacturing and telecom |
 | Stock comp % revenue | | a non-cash cost that dilutes shareholders; FCF does not deduct it |
 | Share count YoY | diluted weighted shares | falling = net buybacks; rising = net issuance |
-| Shareholder yield | (dividends + buybacks - stock issued) / market cap | |
+| Shareholder yield | (dividends + buybacks - stock issued) / market cap | n/a without a cash flow statement |
 
 Reported and cash earnings drift apart when receivables or inventory grow faster than revenue, when capex runs
 above depreciation, or when charges called one-off recur; the FCF / net income row shows the gap year by year.
@@ -86,6 +106,7 @@ above depreciation, or when charges called one-off recur; the FCF / net income r
 | Multiple | Formula |
 |---|---|
 | P/E | market cap / net income (only when NI > 0) |
+| P/E on operating profit | market cap / ((operating income - interest expense) x (1 - tax rate) - minority interests' part of the profit) |
 | P/S | market cap / revenue |
 | P/B | market cap / shareholders' equity |
 | EV | market cap + total debt - cash & ST investments + minority interest |
@@ -93,6 +114,17 @@ above depreciation, or when charges called one-off recur; the FCF / net income r
 | P/FCF, FCF yield | market cap / FCF, FCF / market cap |
 | Earnings yield, dividend yield | net income / market cap, dividends paid / market cap |
 
+- **Items outside operating income and the P/E.** Net income also holds gains and losses on investments, a share in
+  other companies' profits, interest income and one-time payments, so a P/E on it can look low (or high) for a reason
+  that has nothing to do with the business or will not repeat. When these items are more than 15% of the pre-tax profit
+  of the period the valuation uses, either way (`metrics.non_operating_share`), the report shows the P/E on operating
+  profit beside the P/E and says how large they were; fa-2.0 always has it (`pe_operating`: now, history and against
+  the own history). The tax rate is the one of section 2. The minority interests' part is pre-tax income - tax + the
+  result of discontinued operations - net income.
+  - The note does not tell a gain that comes back every year (interest on a large cash balance, Coca-Cola's share in
+    its bottlers' profits) from a one-time one, and it does not see a one-time item booked inside operating income (a
+    restructuring charge, an impairment) or a one-time tax item on its own.
+  - The items stay in net income, EPS and ROE, and a cash one stays in FCF and the DCF's starting FCF.
 - "Now" uses TTM fundamentals when quarterly data is available, otherwise the last fiscal year (the Data basis line
   says which), with today's price and market cap.
 - "History" values use the closing price on each fiscal-year-end date with that year's numbers (market cap = that
@@ -182,11 +214,13 @@ The output:
   discount rate, fade and terminal growth. It is searched between -50% and +100% a year; outside that range the
   report says so. It states what the price assumes; set it beside the historical revenue / FCF growth and the
   analysts' revenue growth as facts.
-- No DCF when the starting FCF is not positive, for a financial company or an industrial company with a captive
-  finance arm (section 10), or when the statements are in another currency and FMP has no exchange rate (section 5);
+- No DCF when the starting FCF is not positive or FMP has none for the period, for a financial company or an industrial
+  company with a captive finance arm (section 10), or when the statements are in another currency and FMP has no
+  exchange rate (section 5);
   a value per share that is not positive means net debt exceeds the discounted cash flows. fa-2.0 status codes:
-  `fcf_not_positive`, `skipped_financial`, `skipped_captive_finance`, `no_fx_rate`, `invalid_inputs` (the discount
-  rate must exceed the terminal growth), `value_not_positive`; for the reverse DCF `below_range`, `above_range`,
+  `fcf_not_positive`, `fcf_missing`, `skipped_financial`, `skipped_captive_finance`, `no_fx_rate`, `invalid_inputs`
+  (the discount rate must exceed the terminal growth), `value_not_positive`; for the reverse DCF `below_range`,
+  `above_range`,
   `not_computable` and `no_dcf`.
 - The value is the model's output for these inputs, not a fair value or a target; the report never sets it against
   the price.
@@ -207,11 +241,25 @@ statistics of the multiples: the skill never turns them into prices.
 
 **The 3-year distribution:**
 - Forward P/E is computed for every trading day of the last 3 years: close / NTM EPS of that day. Years
-  already reported use the reported diluted EPS, so the history shows what the market paid for the earnings the
-  company went on to deliver; other years use the analysts' average. Days where either year's EPS is <= 0 are left
-  out; at least 120 usable trading days (about 6 months) are needed.
+  already reported use the EPS the company delivered, so the history shows what the market paid for those earnings;
+  other years use the analysts' average. Days where either year's EPS is <= 0 are left out; at least 120 usable
+  trading days (about 6 months) are needed.
+- Which delivered EPS (`forward_band.eps_history`): analysts forecast an adjusted EPS for most companies (Broadcom's
+  FY2026: 11.72 adjusted, 9.31 diluted), so today's multiple, on their figures, only compares with a history on the
+  same basis.
+  - Basis `analysts`: the quarterly EPS the company announced (`earnings`, FMP's earnings calendar), the four quarters
+    (or two half-years) of each fiscal year added up. It is used when every fiscal year in the window has its quarters
+    and the last one's sum is within 10% of the analysts' figure for that year.
+  - Otherwise basis `reported`, diluted EPS from the income statement, and `reason` says why: `other_currency` (the
+    company reports in another currency than its price; FMP does not say which one the list is in), `no_announcements`,
+    `quarters_missing`, `no_estimate` (no analysts' figure for the last reported year) or `off_estimate` (more than 10%
+    off).
 - Forward EV/EBITDA is computed the same way, with EV = close x diluted shares + net debt + minority interest of the
-  latest fiscal year that had ended by that day, and NTM EBITDA (reported, else FMP `ebitdaAvg`).
+  latest fiscal year that had ended by that day, and NTM EBITDA (operating income + D&A once reported, else FMP
+  `ebitdaAvg`). When the analysts' EBITDA for the last reported year is more than 25% off the company's, it measures
+  something else (before stock-based compensation, or before content amortization) and there is no distribution
+  (status `other_basis`; 33 of 105 large companies checked in December 2026). Today's forward EV/EBITDA is still shown,
+  on the analysts' EBITDA, so it does not compare with the EV/EBITDA of section 5 either.
 - Percentiles: the 10th, 25th, 50th (median), 75th and 90th of the daily values, by linear interpolation between
   the sorted values (Python `statistics.quantiles(values, n=20, method="inclusive")`, the same as Excel's
   PERCENTILE.INC). Today's percentile = the share of the days whose value is at or below today's; the report says
@@ -228,11 +276,11 @@ statistics of the multiples: the skill never turns them into prices.
   from dominating the percentiles.
 - Caveats: the distribution is the company's own recent history, not a forecast; a business whose growth or risk
   has changed trades on another multiple (forward P/E rises with expected growth and falls with risk, leverage and
-  rates). Analyst EPS is often on an adjusted (non-GAAP) basis while the history uses reported EPS; the report
-  notes a gap above 5% between FMP's estimate row for the last reported year and the reported figure (above 10% for
-  EBITDA, where adjusted figures often leave out stock-based compensation). For REITs net income is after property
-  depreciation (P/E is marked not meaningful, section 10); for cyclicals, earnings at a peak or trough move the
-  multiple the opposite way to the price.
+  rates). When the history uses diluted EPS, the report notes a gap above 5% between FMP's estimate row for the last
+  reported year and the diluted EPS (the estimates may be adjusted, non-GAAP); for EBITDA it notes a gap above 10%.
+  An EPS the company announced is still the company's own choice of what to leave out. For REITs net income is after
+  property depreciation (P/E is marked not meaningful, section 10); for cyclicals, earnings at a peak or trough move
+  the multiple the opposite way to the price.
 - Checks: no distribution when the share counts do not match today's basis, that is when the diluted share count
   moves outside 0.55x-1.8x between two fiscal years in the window (a split the statements do not reflect) or
   between the latest fiscal year and today's market cap / price (an ADR ratio, several share classes), or when the
@@ -243,7 +291,7 @@ statistics of the multiples: the skill never turns them into prices.
   next fiscal year), `share_basis`, `price_jump`, `no_fx_rate` (statements in another currency and no exchange
   rate), `short_history`; for each multiple also `now_not_positive` (the distribution exists but today's NTM figure
   is not positive), `not_applicable` (EV multiples for a financial company or one with a captive finance arm, or no
-  net debt or share count) and `ebitda_not_positive`.
+  net debt or share count), `ebitda_not_positive` and `other_basis` (EV/EBITDA only, see above).
 
 ## 9. Industry, sector and rates context
 
@@ -354,6 +402,14 @@ and no forward EV/EBITDA are computed. FMP's fields cannot tell these companies 
   add up to twelve consecutive months (a missing quarter), or whose cash-flow statements FMP dates more than 10 days
   away from the income statements, give no TTM. It is used only when the latest interim period ends after the last
   fiscal year. The length of the earliest of the four quarters is not checked.
+- FMP can add a quarter's cash flow statement days after its income statement. Until then the TTM is the last twelve
+  months that have all three statements, with the balance sheet at their end, and the report says up to when FMP has
+  the income statement (`data_quality.cash_flow_awaited`). A fiscal year without its cash flow statement stays the
+  last fiscal year: its P/E is there; its free cash flow, the yields on cash flows and the DCF are missing, and its D&A
+  is the year before's.
+- Statements are cached for 7 days, but once the company has reported (FMP's earnings calendar) an answer that lacks
+  the period reported is asked for again after 6 hours: a quarter counts as lacking when its newest period ended more
+  than 95 days before the report, a fiscal year 370.
 - FMP fills a field it could not read with 0. Dividends are `commonDividendsPaid`; when FMP gives 0 there, they are
   `netDividendsPaid` less `preferredDividendsPaid` (Realty Income's are only in the second; Boeing's are preferred
   only, so it pays none). A line item that is exactly 0 while
@@ -363,16 +419,20 @@ and no forward EV/EBITDA are computed. FMP's fields cannot tell these companies 
 - Currency conversion uses today's exchange rate for every period (section 5), so a statement converted at today's
   rate differs from the dollar figures a company may publish at each period's own rates. It follows the latest
   fiscal year's reporting currency; older years in another one are not converted.
-- The forward-multiple distribution uses reported EPS / EBITDA for years already reported (hindsight, not what
+- The forward-multiple distribution uses the EPS / EBITDA delivered for years already reported (hindsight, not what
   analysts expected at the time) and today's analyst averages for the rest; EV uses each year-end's share count and
   net debt.
 - Altman Z uses today's market cap with the latest fiscal year's balance sheet.
 - Peer table always uses the last fiscal year for every company, this company's own row included, so the rows are
   comparable; it can differ from the "Now" of the valuation section, which uses TTM figures when there are some.
+- Automatic peers are FMP's `stock-peers` in its order, without foreign listings (no data on this plan) and the
+  company's own other share classes. When fewer than `--max-peers` are left, US-listed companies of the same FMP
+  industry worth 0.2 to 5 times as much make up the number, the nearest in market value first (`company-screener`).
+  Both lists go by industry label and size, not by business model: name the peers with `--peers` when they do not fit.
 - Industry/sector returns compound FMP's equal-weighted average daily change; they ignore dividends
   (so does the company and SPY comparison, which uses closing prices).
-- FMP standardizes statements; unusual items (e.g. lease liabilities inside debt, one-off gains)
-  can differ from company-reported non-GAAP figures. Verify key numbers against the 10-K when a
+- FMP standardizes statements; unusual items (e.g. lease liabilities inside debt, a one-time charge inside
+  operating income) can differ from company-reported non-GAAP figures. Verify key numbers against the 10-K when a
   decision depends on them.
 
 ## 12. Fundamental score (moved to the decision engine)

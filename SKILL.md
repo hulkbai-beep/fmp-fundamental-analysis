@@ -32,7 +32,7 @@ v2.0 gives facts and standard models only, as one document (fa-2.0) and the repo
 - Outputs: `--json`, `--facts` and the deprecated `--contract` all write fa-2.0;
   `python scripts/facts.py SAVED.json [-o OUT.json]` converts a result saved by v1.x (it replaces
   `contract.py SAVED.json --facts`).
-- Without peers an analysis makes 14 API calls instead of 21, and 25 instead of 27 with `--macro`: insider trades
+- Without peers an analysis makes 15 API calls instead of 21, and 26 instead of 27 with `--macro`: insider trades
   and price targets are no longer fetched, and the returns against the industry, sector and S&P 500 and the
   Treasury curve 3M / 1Y ago come only with `--macro`.
 
@@ -97,7 +97,7 @@ This is for the user's own browsing; when you analyse a stock, still run `script
    |---|---|
    | `--peers MSFT,GOOGL` | User names companies to compare, or auto-peers are unavailable/poor (5 API calls per peer) |
    | `--peers none` | Skip peers to save time/API calls |
-   | `--max-peers 5` | Fewer or more automatic peers (default 5) |
+   | `--max-peers 5` | Fewer or more automatic peers (default 5): FMP's list without foreign listings, topped up with US-listed companies of the same industry and a similar size |
    | `--years 5` | Fiscal years of history (default 5, the Starter plan's limit) |
    | `--fcf-base avg3` | Cyclical business or a lumpy latest year |
    | `--growth 0.06` | Historical revenue CAGR is a poor guide (recent acquisition, slowdown, guidance) |
@@ -108,14 +108,16 @@ This is for the user's own browsing; when you analyse a stock, still run `script
    | `--no-market` | Skip Treasury / sector / industry data (fixed 9% discount, no industry & sector P/E; cannot be combined with `--macro`); only if those calls fail or the user wants the fixed rate |
    | `--json out.json` | User wants the numbers, or another tool will read them: writes the fa-2.0 document (see "Output") |
    | `--facts out.json` | The same document (the decision engine passes this name) |
-   | `--refresh` | User says data looks stale or a company just reported |
+   | `--refresh` | User says data looks stale, or the company reported within the last few hours (otherwise new statements are fetched on their own) |
 
    For one version `--contract out.json` still writes the fa-2.0 document (deprecated: fa-1.1 was removed), and
    `--iv` and `--no-insider` are accepted and ignored (hidden from `--help`); each prints a note to stderr.
 3. **Check the header and "Data notes"** first: the Data basis line (fiscal years, statement currency, TTM or not,
-   which period the valuation uses, the as-of date), the Company type or Captive finance arm note if there is one,
-   the price source, the Treasury date, a currency conversion (or a mismatch with no exchange rate), zeros FMP filled
-   in, and which endpoints the plan skipped. Mention material gaps in the report.
+   which period the valuation uses, the as-of date), the method version, the Company type or Captive finance arm note
+   if there is one, a "Newest cash flow statement missing" note (the figures then stop at an earlier quarter, or the
+   last fiscal year has no free cash flow), the price source, the Treasury date, a currency conversion (or a mismatch
+   with no exchange rate), D&A taken from the year before, zeros FMP filled in, and which endpoints the plan skipped.
+   Mention material gaps in the report.
 4. **Sanity-check the DCF inputs.** The default discount rate is CAPM: the latest 10-year
    Treasury yield + the company's beta x FMP's US equity risk premium, kept within 7-13%
    (the DCF table prints the inputs and the Treasury date; it falls back to a fixed 9% when the
@@ -135,7 +137,11 @@ The report (`scripts/facts_report.py` renders it from the fa-2.0 document) has t
 - **`# TICKER - Name`**, then one line: sector / industry | exchange | price | market cap | beta, and the
   **Data basis** line: the fiscal years and statement currency (and the reporting currency it was converted from),
   the TTM end date (or "TTM unavailable"; "two half-years" for companies that report every six months), which
-  period today's multiples and the DCF use, and the as-of date.
+  period today's multiples and the DCF use, and the as-of date. Then the **method version**: the version of these
+  calculations, which moves when a formula changes, so figures from two versions may differ on the same data.
+- **Newest cash flow statement missing** (only when it applies): FMP can add a quarter's cash flow statement days after
+  its income statement. Until then the TTM is the last complete one; a fiscal year in that state keeps its P/E but has
+  no free cash flow, dividend or shareholder yield, and no DCF.
 - **Company type** (only for a financial company, a fee-based financial, a REIT or a utility): names the measures
   that are not meaningful for that type, and says when a financial company's revenue is net of interest expense;
   their values are still printed. Say they do not apply rather than reading them. **Captive finance arm** (Ford,
@@ -144,7 +150,9 @@ The report (`scripts/facts_report.py` renders it from the fa-2.0 document) has t
 - **1. Growth**: revenue, gross profit, operating income, net income, diluted EPS, free cash flow and diluted shares
   per fiscal year (and TTM), the YoY rows, and the CAGR over the years shown.
 - **2. Profitability & returns**: gross, operating, net, EBITDA and FCF margins, R&D % revenue, ROE, ROA, ROIC
-  after tax.
+  after tax. EBITDA is operating income plus D&A everywhere in the report, so gains on investments, interest income and
+  one-time payments are not in it, nor is a media company's content amortization added back (Data notes give it). FMP's
+  own `ebitda` field, and sites that use it, count those and can be far higher; a financial company keeps FMP's.
 - **3. Balance sheet & liquidity**: cash, debt, net debt (negative = net cash), net debt / EBITDA, debt / equity,
   current and quick ratios, interest coverage (EBIT / interest), equity, goodwill & intangibles.
 - **4. Cash flow quality & capital allocation**: operating cash flow, capex and capex % revenue, FCF / net income,
@@ -152,12 +160,17 @@ The report (`scripts/facts_report.py` renders it from the fa-2.0 document) has t
 - **5. Valuation**: P/E, EV/EBITDA, P/S, P/FCF and P/B now against their values at each fiscal year end (median,
   range, now vs median), then EV, EV / sales and the earnings, FCF, dividend and shareholder yields. A sentence
   says when that history is not comparable (share counts off today's basis, a one-day price jump). "Now vs median"
-  is arithmetic, not a prediction that the multiple returns to its median.
+  is arithmetic, not a prediction that the multiple returns to its median. When items outside operating income are more
+  than 15% of the pre-tax profit, either way, there is also a **P/E on operating profit** row (the P/E without them)
+  and a **Non-operating items** note with the amount.
 - **6. Forward multiples**: forward P/E on each of the next two fiscal years' consensus EPS and on next-12-month EPS
   (the blend weights are printed), forward EV/EBITDA on next-12-month EBITDA (not for financial companies), then
   the 3-year distribution of the daily forward P/E and EV/EBITDA: 10th / 25th / median / 75th / 90th percentile,
-  trading days and dates, and today's percentile, or the reason there is none. A note says when the analysts' EPS
-  or EBITDA for the last reported year is off the reported figure (an adjusted basis the history does not share).
+  trading days and dates, and today's percentile, or the reason there is none. A sentence says which EPS the history
+  uses for the years already reported: the quarterly EPS the company announced (the often adjusted basis analysts
+  forecast on) when it adds up to the analysts' figure, else diluted EPS, with the reason. When the analysts' EBITDA is
+  on another basis than the company's (more than 25% apart in the last reported year) there is no EV/EBITDA
+  distribution, and the forward EV/EBITDA does not compare with the EV/EBITDA of section 5.
   These are statistics: never multiply a percentile by EPS or EBITDA to get a price.
 - **7. Industry & sector P/E**: the company's P/E (now, its fiscal-year-end median and range) beside FMP's aggregate
   P/E of its industry and sector: now, history median and range, today's percentile in that history, a year ago,
@@ -187,8 +200,8 @@ The report (`scripts/facts_report.py` renders it from the fa-2.0 document) has t
   (equal-weighted) and the S&P 500.
 - **Data notes**: the data route, the price source and time, the Treasury date and risk premium (or the fixed 9%
   default), the exchange rate the statements were converted at (or a currency mismatch with no rate, when nothing
-  that mixes the two currencies is computed), zeros FMP filled in that are treated as missing, endpoints the plan
-  skipped, errors, API calls and the source.
+  that mixes the two currencies is computed), a media company's content amortization, D&A taken from the year before,
+  zeros FMP filled in that are treated as missing, endpoints the plan skipped, errors, API calls and the source.
 
 ## How to present the facts
 
@@ -211,6 +224,10 @@ The report (`scripts/facts_report.py` renders it from the fa-2.0 document) has t
   other companies, not as REITs.
 - **Earnings and cash.** Show the gap between reported and cash earnings with the figures: FCF / net income by
   year, stock comp % revenue (a cost FCF does not deduct), capex % revenue and the share count change.
+- **Items outside operating income.** When the report has the Non-operating items note, never quote the P/E alone: give
+  the P/E on operating profit beside it, and how much of the pre-tax profit the items were. The same items are in net
+  income, EPS and ROE, and a cash one (a termination fee) also in the free cash flow and the DCF's starting point: say
+  so when they matter, without adjusting those figures yourself.
 - **Valuation facts belong together.** The multiples against their own history and the group; the forward P/E on
   next-12-month EPS and its percentile in the 3-year distribution; the DCF value and range with every input; and
   the reverse DCF beside the record: "the price implies about X% FCF growth a year for 5 years; revenue grew Y% a
@@ -351,14 +368,15 @@ published, the CAPM inputs (10-year Treasury yield, risk premium), the standard 
 with every input, the reverse DCF), the peers and the data quality. It has no score, label, flag, price level,
 price target or margin of safety. `contracts/fa-2.0.schema.json` describes every field. Per-period data are column
 arrays lined up with their `period` array; a value that is missing or does not apply is null, and the block's
-`status` code says why. 2.x versions only add fields. The decision engine reads fa-2.0 and computes its own
-fundamental score from it.
+`status` code says why. 2.x versions only add fields; `method_version` moves when a formula changes (the list is at the
+top of `scripts/facts.py`). The decision engine reads fa-2.0 and computes its own fundamental score from it.
 
 `python scripts/facts.py SAVED.json [-o OUT.json]` converts a full result saved by `analyze.py --json` of v1.x into
 fa-2.0: a file that is already fa-2.x is written back as it is, without `-o` the document goes to stdout, and
 anything else (an fa-1.x contract, a file that is not a saved result) is refused with exit 1.
 `tests/test_facts.py` checks the schema, that no judgement word appears and that results saved by earlier versions
-convert to the same documents as before; `tests/test_cli.py` checks the command line and the converter.
+convert to the same documents as before; `tests/test_cli.py` checks the command line and the converter;
+`tests/test_measures.py` checks the measures and the standard models against figures worked out by hand.
 
 ## Raw data for anything else
 
@@ -368,7 +386,8 @@ python scripts/fmp_client.py get key-metrics symbol=AAPL period=annual limit=5
 python scripts/fmp_client.py get ratios symbol=AAPL period=annual limit=5
 ```
 Responses are cached under `~/.cache/fmp-fundamentals` (latest quote 1 minute, fundamentals
-7 days, price history and sector data 12 hours, Treasury yields 6 hours, economic calendar 3 hours);
+7 days, analyst estimates 1 day, price history and sector data 12 hours, Treasury yields 6 hours, economic calendar
+3 hours); statements that lack a period the company has already reported are asked for again after 6 hours;
 the price comes from the quote, so each run uses the current price;
 `python scripts/fmp_client.py clear-cache` empties it.
 
@@ -381,6 +400,7 @@ the price comes from the quote, so each run uses the current price;
 | `looks like a non-US listing` | The ticker has a foreign exchange suffix (`SHOP.TO`, `VOD.L`); use the US ticker or ADR |
 | "Skipped (not in your FMP plan)" | Expected on Starter for peers / estimates / quarterly data; the analysis still works from annual statements |
 | Price/market cap looks stale | Data notes say "Price from the company profile": the quote was unavailable, re-run with `--refresh` |
+| "Newest cash flow statement missing" | FMP has not added it yet: the report uses the last complete twelve months; run it again in some days |
 | `python` not found on Windows | Use `py scripts/analyze.py ...` |
 | `HTTPS certificate verification failed` | Python's certificate store is missing or out of date (Python from python.org on a Mac: run `Install Certificates.command` once), or something on the network intercepts HTTPS. Never turn verification off |
 | `network error ... (no response within 30s)` | FMP slow or the network down: retry in a few minutes; if it keeps happening set `FMP_TIMEOUT=60` and/or `FMP_MAX_WORKERS=2` |

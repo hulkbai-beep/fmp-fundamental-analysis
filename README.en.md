@@ -9,7 +9,7 @@ What it covers:
 - Profitability and returns: gross margin, operating margin, ROE, ROIC
 - Balance sheet and liquidity: net debt, leverage, current ratio, interest coverage
 - Cash flow quality and capital allocation: FCF / net income, stock-based compensation, buybacks, dividends
-- Valuation: current multiples against the company's own fiscal-year-end history (5 years by default) and against peers
+- Valuation: current multiples against the company's own fiscal-year-end history (5 years by default) and against peers; when gains on investments or one-time items are a large part of the profit, also the P/E on operating profit
 - Forward multiples: forward P/E on each of the next two fiscal years' EPS and on next-12-month EPS, forward EV/EBITDA, and the 3-year distribution of the daily forward P/E and EV/EBITDA (10th / 25th / median / 75th / 90th percentile and where today sits in it); statistics only, never turned into prices
 - Industry and sector P/E: the company's P/E against its industry's and sector's P/E, and where those sit in their own history
 - Quality scores: Piotroski F-score, Altman Z (with the published cut-offs)
@@ -32,7 +32,7 @@ v2.0 gives facts and standard models only. Removed, and what replaces it where s
 - Price ranges and price levels in the report and fa-2.0 (forward-multiple ranges in prices, the fiscal-year-end price cards, the 52-week range), the volatility ranges (`--iv`), analyst price targets and the margin of safety. The forward multiples and their 3-year distribution remain as statistics (percentiles and today's percentile); the DCF and the reverse DCF remain, with every input, never set against the price in the report. The local web page works out its own price range by method with `ui/price_range.py` (without analyst targets or `--iv`), shown on the page only.
 - Insider trades (`scripts/insider.py`, `--no-insider`) and the automated flags, and on the web page the cards of the score and the flags. The page shows the same facts as the report, and on the page only the share price (K-line) chart and the price range.
 - Outputs: `--json`, `--facts` and the deprecated `--contract` all write fa-2.0. `python scripts/facts.py SAVED.json [-o OUT.json]` converts a result saved by `--json` of v1.x (it replaces `contract.py SAVED.json --facts`).
-- Without peers an analysis makes 14 API calls instead of 21, and 25 instead of 27 with `--macro`: insider trades and price targets are no longer fetched, and the returns against the industry, sector and S&P 500 and the Treasury curve 3M / 1Y ago come only with `--macro`.
+- Without peers an analysis makes 15 API calls instead of 21, and 26 instead of 27 with `--macro`: insider trades and price targets are no longer fetched, and the returns against the industry, sector and S&P 500 and the Treasury curve 3M / 1Y ago come only with `--macro`.
 
 ## Folder layout
 
@@ -59,9 +59,11 @@ fmp-fundamental-analysis/
 │   ├── index.html      # Web page
 │   └── i18n.js         # Chinese/English toggle and translation tables for the web page
 └── tests/              # Offline tests, no API key needed: python -m unittest discover -s tests
-    ├── fake_fmp.py     # Offline fake FMP data (eight made-up companies: QUAL, TRAP, BANK, EXCH, UTIL, QTRS, ADJE, REIT) for tests and trying the page
+    ├── fake_fmp.py     # Offline fake FMP data (ten made-up companies: QUAL, TRAP, BANK, EXCH, UTIL, QTRS, ADJE, REIT, MDIA, LAGS) for tests and trying the page
     ├── test_cli.py     # Tests of the command line, the converter, the API calls and the web page's answer
     ├── test_facts.py   # Tests of fa-2.0: the schema, no judgement words, results saved by earlier versions convert as before
+    ├── test_measures.py  # Tests of the measures and the standard models against figures worked out by hand
+    ├── test_corrections.py  # Tests of the cases once computed wrong: currencies, half-yearly reports, lenders, captive finance arms
     ├── test_facts_report.py  # Tests of the report: its sections, the tables as before, no judgement words, a Chinese translation for every text
     ├── test_docs.py    # Tests of these docs against the code: options, file paths, report sections, the two READMEs
     ├── test_page.py    # Static tests of the web page: what the decision engine relies on, its labels, no removed parts
@@ -240,9 +242,9 @@ python scripts/analyze.py AAPL
 On a Mac, use `python3 scripts/analyze.py AAPL`.
 
 The report goes to the screen (stdout, markdown) and notes go to stderr. Its parts, in order:
-- `# TICKER - Name`, a line with sector / industry, exchange, price, market cap and beta, a "Data basis" line (fiscal years, statement currency, TTM or not, the period the valuation uses, the as-of date; for an ADR reporting in another currency, the currency it was converted from at the exchange rate, and "two half-years" for a company that reports every six months) and, for a financial company, fee-based financial, REIT or utility, a "Company type" note naming the measures that do not apply to it; an industrial company with a captive finance arm (Ford, GM, Toyota, Deere, Caterpillar and others) gets a "Captive finance arm" note
+- `# TICKER - Name`, a line with sector / industry, exchange, price, market cap and beta, a "Data basis" line (fiscal years, statement currency, TTM or not, the period the valuation uses, the as-of date; for an ADR reporting in another currency, the currency it was converted from at the exchange rate, and "two half-years" for a company that reports every six months), a "Method version" line (which version of the calculations made the figures), a note when FMP does not have the newest cash flow statement yet and, for a financial company, fee-based financial, REIT or utility, a "Company type" note naming the measures that do not apply to it; an industrial company with a captive finance arm (Ford, GM, Toyota, Deere, Caterpillar and others) gets a "Captive finance arm" note
 - `## 1. Growth`, `## 2. Profitability & returns`, `## 3. Balance sheet & liquidity`, `## 4. Cash flow quality & capital allocation`
-- `## 5. Valuation` (multiples now against their fiscal-year-end history, EV and yields), `## 6. Forward multiples` (and their 3-year distribution), `## 7. Industry & sector P/E`, `## 8. Quality scores` (Piotroski, Altman), `## 9. DCF` (with the sensitivity grid and the reverse DCF), `## 10. Analyst consensus`
+- `## 5. Valuation` (multiples now against their fiscal-year-end history, EV and yields; the P/E on operating profit when items outside operating income are more than 15% of the pre-tax profit), `## 6. Forward multiples` (and their 3-year distribution), `## 7. Industry & sector P/E`, `## 8. Quality scores` (Piotroski, Altman), `## 9. DCF` (with the sensitivity grid and the reverse DCF), `## 10. Analyst consensus`
 - `## 11. Peer comparison` (only with peers), `Rates & macro backdrop` (only with `--macro`, numbered after the last section) and `## Data notes`
 
 Common options:
@@ -251,7 +253,7 @@ Common options:
 |---|---|---|
 | `--peers MSFT,GOOGL` | Comparison companies, comma-separated (5 API calls each) | You want specific companies, or the automatic peers are a poor fit |
 | `--peers none` | No peer comparison | Saves time and API calls |
-| `--max-peers 5` | Maximum number of automatic peers (default 5) | |
+| `--max-peers 5` | Maximum number of automatic peers (default 5): FMP's list without foreign listings, topped up with US-listed companies of the same industry and a similar size | |
 | `--years 5` | Years of history to fetch (default 5; the Starter plan's limit is 5) | |
 | `--discount 0.10` | DCF discount rate. Default = 10-year Treasury yield + beta × US equity risk premium, kept within 7%-13%, rounded to 0.1%; 9% when rates data is unavailable | Beta clearly misstates the risk (recent IPO, heavy debt, business in transition) |
 | `--growth 0.06` | DCF growth for years 1-5 (default: historical revenue CAGR, clamped to 0-15%) | Past growth is a poor guide (acquisitions, slowdown, company guidance) |
@@ -263,9 +265,9 @@ Common options:
 | `--json out.json` | Also save the fa-2.0 document to a file (see below) | You need the numbers, or another tool will read them |
 | `--facts out.json` | The same as `--json` (kept because the decision engine passes it) | |
 | `--contract out.json` | Deprecated, for one version: writes the fa-2.0 document too, with a note (the fa-1.1 contract was removed) | Only old scripts still pass it |
-| `--refresh` | Ignore the cache and fetch again | Data looks stale, or the company just reported |
+| `--refresh` | Ignore the cache and fetch again | Data looks stale, or the company reported within the last few hours |
 
-Without peers (`--peers none`) an analysis makes 14 API calls: 11 with `--no-ttm`, 10 with `--no-market`, 25 with `--macro`. Peers add 5 calls each, and finding the automatic peers 1 more. `--iv` and `--no-insider` are still accepted for one version and ignored (v2.0 has no volatility range and fetches no insider trades); they print a note and are hidden from `--help`.
+Without peers (`--peers none`) an analysis makes 15 API calls: 12 with `--no-ttm`, 11 with `--no-market`, 26 with `--macro`. Peers add 5 calls each, and finding the automatic peers 1 more, or 2 when FMP's list has too few US-listed companies. A media company (films, series, broadcasting) takes 2 more for its own cash flow statements, and each media peer 1. `--iv` and `--no-insider` are still accepted for one version and ignored (v2.0 has no volatility range and fetches no insider trades); they print a note and are hidden from `--help`.
 
 Example:
 
@@ -301,7 +303,7 @@ python scripts/analyze.py NVDA --json nvda_facts.json      # write it during the
 python scripts/facts.py nvda_full.json -o nvda_facts.json  # convert a full result saved by --json of v1.x
 ```
 
-fa-2.0 holds facts only: the statements and standard ratios per fiscal year (and TTM), the multiples now, at each fiscal year end and against their own history, the forward multiples and the 3-year distribution of the next-twelve-month multiples, the industry and sector P/E, the analysts' consensus as published, and Piotroski, Altman, a DCF (every input is a field) and the reverse DCF. It has no score, label, flag, price level, price target or margin of safety; those belong to the tool that makes the decision. Per-period data are column arrays lined up with their `period` array; a value that is missing or does not apply is null, and the block's `status` code says why. `contracts/fa-2.0.schema.json` describes every field; 2.x versions only add fields. Each file written prints `(fa-2.0 written to PATH)` on stderr. Exit codes: 0 ok; 1 FMP error, a ticker that cannot be analysed (not a US listing, not covered by the plan, or no data), a `--peers` entry that is not a US ticker (a peer with no data only gets a "no data" row), or an output file that could not be written; 2 API-key problem or a usage error (an unknown option or value, `--macro` with `--no-market`). `facts.py` writes a file that is already fa-2.x back as it is, prints the document to the screen without `-o`, and refuses anything else (such as an fa-1.x contract) with exit code 1.
+fa-2.0 holds facts only: the statements and standard ratios per fiscal year (and TTM), the multiples now, at each fiscal year end and against their own history, the forward multiples and the 3-year distribution of the next-twelve-month multiples, the industry and sector P/E, the analysts' consensus as published, and Piotroski, Altman, a DCF (every input is a field) and the reverse DCF. It has no score, label, flag, price level, price target or margin of safety; those belong to the tool that makes the decision. Per-period data are column arrays lined up with their `period` array; a value that is missing or does not apply is null, and the block's `status` code says why. `contracts/fa-2.0.schema.json` describes every field; 2.x versions only add fields, and `method_version` moves when a formula changes (the list is at the top of `scripts/facts.py`). Each file written prints `(fa-2.0 written to PATH)` on stderr. Exit codes: 0 ok; 1 FMP error, a ticker that cannot be analysed (not a US listing, not covered by the plan, or no data), a `--peers` entry that is not a US ticker (a peer with no data only gets a "no data" row), or an output file that could not be written; 2 API-key problem or a usage error (an unknown option or value, `--macro` with `--no-market`). `facts.py` writes a file that is already fa-2.x back as it is, prints the document to the screen without `-o`, and refuses anything else (such as an fa-1.x contract) with exit code 1.
 
 Tickers: share classes may be typed `BRK.B`, `BRK/B` or `brk b`; they become FMP's `BRK-B` (`scripts/symbols.py`). A foreign exchange suffix (such as `SHOP.TO` or `0700.HK`) is refused with a hint to use the US ticker or ADR.
 
@@ -325,7 +327,7 @@ On a Mac, use `python3 ui/server.py`, started from a Terminal window where `~/.z
 - **The S&P 500 panel on the home view:** before a ticker is entered, the home view shows "S&P 500 earnings & valuation (FactSet Earnings Insight)": the forward P/E with its 5- and 10-year averages, the forward P/E and both calendar years' P/E at the current level (labelled as estimates), the quarter's earnings growth, beat rates and guidance, a chart of the forward P/E, the S&P 500 level at FactSet's forward P/Es, the change from the previous issue, the sectors the text names and the last few issues. The levels take both calendar years' EPS estimates times FactSet's forward P/Es (the latest issue's, the 5- and 10-year averages, and the lowest and highest of the tables' issues), and you can type a P/E of your own; each level is labelled as an estimate, is arithmetic rather than a forecast, and like the share price ranges is shown on the page only, never in `factset.py`'s report (method in `references/metrics.md` section 9). Analyzing a stock folds the panel; click its title to open it again. When no tables are found, the panel lists where it looked.
 - **Settings on the page:** ticker, comparison companies, discount rate % (blank = automatic, tied to Treasuries), growth years 1-5 %, terminal growth %, starting FCF (latest or 3-year average), macro backdrop, ignore cache.
 - **What the page shows:** the same facts as the report, from the same fa-2.0 document: a header with the company, its price, the day's change and market cap, tiles of key figures, and the report's sections. Data fetched earlier through a third-party proxy gets a notice at the top naming its source.
-- **What only the page shows:** the share price over the past year (daily candles with volume, weekly candles when the chart is too narrow, over 3M, 6M, YTD or 1Y; hovering shows a day's open, high, low and close), and the page's "Price range" tab with the "Forward P/E range" tiles in the header. The page's price range goes by method: forward P/E and forward EV/EBITDA (the 25th percentile, median and 75th percentile of the 3-year distribution times the next-12-month estimates now and at each fiscal year end), the DCF, the lowest and highest close of the past 52 weeks, and the range the past year's volatility gives to each fiscal year end. `ui/price_range.py` works them out from fa-2.0 and the daily closes; none is a forecast, and none is written to fa-2.0 or the report. A measure that is not meaningful for the type of company, or a price that is not positive, is left out.
+- **What only the page shows:** the share price over the past year (daily candles with volume, weekly candles when the chart is too narrow, over 3M, 6M, YTD or 1Y; hovering shows a day's open, high, low and close), and the page's "Price range" tab with the "Forward P/E range" tiles in the header. The page's price range goes by method: forward P/E and forward EV/EBITDA (the 25th percentile, median and 75th percentile of the 3-year distribution times the next-12-month estimates now and at each fiscal year end), the DCF, the lowest and highest close of the past 52 weeks, and the range the past year's volatility gives to each fiscal year end. `ui/price_range.py` works them out from fa-2.0 and the daily closes; none is a forecast, and none is written to fa-2.0 or the report. A measure that is not meaningful for the type of company, a forward multiple with no comparable history (the report's section 6 says why), or a price that is not positive, is left out.
 - **Chinese / English toggle:** the "EN / 中文" button at the top right switches the page between Chinese and English; Chinese by default, and the browser remembers your last choice. Translation happens only in the web page, so the numbers do not change; industry names from FMP and a few economic release names without a translation stay in English.
 - **Links open directly:** for example `http://127.0.0.1:8765/?symbol=NVDA` analyzes NVDA straight away.
 - **Local only:** the page listens on 127.0.0.1, so other devices on your network cannot open it.
@@ -337,7 +339,8 @@ The page runs the same analysis as `analyze.py` (the same fa-2.0 document and re
 ## 3. Cache
 
 - **Location:** `~/.cache/fmp-fundamentals` (on Windows `C:\Users\<username>\.cache\fmp-fundamentals`)
-- **Lifetime:** latest quote 1 minute, financial statements 7 days, price history and sector data 12 hours, Treasury yields 6 hours, economic calendar 3 hours
+- **Lifetime:** latest quote 1 minute, financial statements 7 days, analyst estimates 1 day, price history and sector data 12 hours, Treasury yields 6 hours, economic calendar 3 hours
+- **After a report:** once the company has reported, cached statements that lack the new period are asked for again after 6 hours, without `--refresh`
 - **Skip the cache:** add `--refresh` on the command line, or tick "Ignore cache" on the web page
 - **Clear the cache:**
 
@@ -356,6 +359,8 @@ python scripts/fmp_client.py clear-cache
 | `does not cover TICKER` | The plan covers US stocks only. For Hong Kong or mainland China listings, try the US ADR |
 | `No profile found for XXX` | Wrong ticker |
 | The report shows "Skipped (not in your FMP plan)" | Your plan lacks some endpoints (peers, analyst estimates, quarterly data and so on). The rest of the analysis still works from annual statements |
+| The report says "Newest cash flow statement missing" | FMP can add a quarter's cash flow statement days after its income statement. Until then the figures are those of the last complete twelve months; run it again in some days |
+| The figures Claude gives differ from this folder's | Look at the "Method version" line of the two reports: the lower one, or the one without the line (older than 2.2.0), is an old copy of the skill. Sync `~/.claude/skills` again (see "Option 1"); for a skill uploaded to your Claude account, delete the old one and upload this folder as a ZIP ([how skills are managed](https://support.claude.com/en/articles/12512180-use-skills-in-claude)) |
 | Price or market cap looks old | Check where the report's data notes say the price came from: if it says the company profile, the data source gave no latest quote, so add `--refresh` or tick "Ignore cache" on the web page. While the US market is closed the price does not change |
 | Windows says `python` is not found | Use `py`, e.g. `py scripts/analyze.py AAPL` |
 | A Mac says `command not found: python` | Use `python3` on a Mac |

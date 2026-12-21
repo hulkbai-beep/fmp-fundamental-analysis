@@ -33,6 +33,7 @@ sys.path.insert(0, str(ROOT / "ui"))
 
 import analyze as A  # noqa: E402
 import facts as F  # noqa: E402
+import facts_report as R  # noqa: E402
 import factset as FS  # noqa: E402
 import fake_fmp  # noqa: E402
 import fmp_client  # noqa: E402
@@ -348,6 +349,8 @@ class Content(unittest.TestCase):
             self.assertTrue(section(TEXT[name], CHANGES).strip(), f"{name} has no 'What changed in v2.0' section")
 
     def test_the_call_counts_the_docs_state(self):
+        """QTRS has every statement the analysis asks for and needs no exchange rate; QUAL's list of peers holds foreign
+        listings, and MDIA is a media company."""
         log = []
 
         class Client(fake_fmp.FakeClient):
@@ -355,27 +358,33 @@ class Content(unittest.TestCase):
                 log.append(endpoint)
                 return super()._fetch(endpoint, params)
 
-        n = {}
-        for name, argv in (("none", ["--peers", "none"]), ("no-ttm", ["--peers", "none", "--no-ttm"]),
-                           ("no-market", ["--peers", "none", "--no-market"]), ("macro", ["--peers", "none", "--macro"]),
-                           ("two peers", ["--peers", "TRAP,UTIL"]), ("auto peers", [])):
+        def calls(*argv, page=False, only=None):
             log.clear()
             with mock.patch.object(A, "FMPClient", Client):
-                A.analyze(A.parse_args(["QUAL", *argv]))
-            n[name] = len(log)
-        self.assertEqual((n["none"], n["no-ttm"], n["no-market"], n["macro"]), (14, 11, 10, 25))
-        self.assertEqual((n["two peers"] - n["none"], n["auto peers"] - n["none"]), (10, 1))  # the fake has no peers
-        log.clear()
-        with mock.patch.object(A, "FMPClient", Client):
-            A.analyze(A.parse_args(["QUAL", "--peers", "none"]), page=True)
-        page = len(log) - n["none"]                                      # the local page's daily bars
+                A.analyze(A.parse_args(list(argv)), page=page)
+            return len(log) if only is None else sum(e in only for e in log)
+
+        n = {name: calls("QTRS", "--peers", "none", *argv) for name, argv in (
+            ("none", []), ("no-ttm", ["--no-ttm"]), ("no-market", ["--no-market"]), ("macro", ["--macro"]))}
+        self.assertEqual(list(n.values()), [15, 12, 11, 26])
+        self.assertEqual(calls("QTRS", "--peers", "TRAP,UTIL") - n["none"], 10)
+        finding = ("stock-peers", "company-screener")
+        self.assertEqual([calls("QUAL", "--max-peers", str(k), only=finding) for k in (2, 5)], [1, 2])
+        own = ("cash-flow-statement-as-reported",)
+        media = calls("MDIA", "--peers", "none", only=own)
+        self.assertEqual((media, calls("QTRS", "--peers", "MDIA,UTIL", only=own)), (2, 1))
+        page = calls("QTRS", "--peers", "none", page=True) - n["none"]      # the local page's daily bars
         self.assertEqual(page, 1)
         en, zh, skill = TEXT["README.en.md"], TEXT["README.md"], TEXT["SKILL.md"]
         self.assertIn(f"makes {n['none']} API calls: {n['no-ttm']} with `--no-ttm`, {n['no-market']} with "
                       f"`--no-market`, {n['macro']} with `--macro`. Peers add 5 calls each, and finding the automatic "
-                      f"peers 1 more.", en)
+                      f"peers 1 more, or 2 when FMP's list has too few US-listed companies. A media company (films, "
+                      f"series, broadcasting) takes {media} more for its own cash flow statements, and each media peer "
+                      f"1.", en)
         self.assertIn(f"调用 {n['none']} 次 API：加 `--no-ttm` 是 {n['no-ttm']} 次，加 `--no-market` 是 {n['no-market']} "
-                      f"次，加 `--macro` 是 {n['macro']} 次。每家同行多 5 次，自动查找同行再多 1 次。", zh)
+                      f"次，加 `--macro` 是 {n['macro']} 次。每家同行多 5 次，自动查找同行再多 1 次，FMP 名单里美国上市公司"
+                      f"不够时多 2 次。影视、流媒体和广播公司多 {media} 次（取公司自己的现金流量表），这类同行每家再多 1 次。",
+                      zh)
         ttm, market, macro = n["none"] - n["no-ttm"], n["none"] - n["no-market"], n["macro"] - n["none"]
         for part in (f"saves {ttm} API calls", f"({macro} more API calls)", f"saves {market} API calls",
                      "(5 API calls each)"):
@@ -393,6 +402,32 @@ class Content(unittest.TestCase):
                           f"instead of 27 with `--macro`", " ".join(text.split()))
         self.assertIn(f"不做同行对比时，一次分析调用 {n['none']} 次 API，原来是 21 次；加 `--macro` 是 {n['macro']} 次，"
                       f"原来是 27 次", zh)
+
+    def test_the_thresholds_the_docs_state(self):
+        """The limits the docs give in numbers are the code's."""
+        metrics, skill = (" ".join(TEXT[k].split()) for k in ("references/metrics.md", "SKILL.md"))
+        share, eps, ebitda = (f"{v:.0%}" for v in (R.NON_OPERATING_SHARE, A.EPS_BASIS_GAP, A.EBITDA_BASIS_GAP))
+        low, high = (f"{v * 100:.0f}" for v in A.USUAL_TAX_RATES)
+        for part in (f"more than {share} of the pre-tax profit", f"within {eps} of the analysts' figure",
+                     f"more than {ebitda} off the company's",
+                     f"{A.STANDARD_TAX_RATE:.0%} is used instead when the rate is outside {low}-{high}%"):
+            self.assertIn(part, metrics)
+        for part in (f"more than {share} of the pre-tax profit", f"more than {ebitda} apart"):
+            self.assertIn(part, skill)
+        self.assertIn(f"more than {share} of the pre-tax profit", TEXT["README.en.md"])
+        self.assertIn(f"超过税前利润的 {share}", TEXT["README.md"])
+        hours, days = fmp_client.LAGGING_TTL // 3600, fmp_client.REPORT_AFTER
+        self.assertIn(f"asked for again after {hours} hours: a quarter counts as lacking when its newest period ended "
+                      f"more than {days['quarter']} days before the report, a fiscal year {days['annual']}.", metrics)
+        for name, part in (("SKILL.md", f"asked for again after {hours} hours"),
+                           ("README.en.md", f"asked for again after {hours} hours"), ("README.md", f"过 {hours} 小时")):
+            self.assertIn(part, " ".join(TEXT[name].split()), name)
+        for part in ("worth 0.2 to 5 times as much", "`stock-peers`", "`company-screener`"):
+            self.assertIn(part, metrics)
+
+    def test_the_codes_of_the_forward_history_are_explained(self):
+        for code in (*R.EPS_REASONS, "other_basis", "fcf_missing"):
+            self.assertIn(f"`{code}`", TEXT["references/metrics.md"], code)
 
 
 class Parallel(unittest.TestCase):

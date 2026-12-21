@@ -49,6 +49,20 @@ HISTORY_PROBLEMS = {
                    "stock split the prices do not reflect)"),
     "no_fx_rate": "The statements are in another currency than the price and FMP has no exchange rate",
 }
+# Items outside operating income of more than this share of the pre-tax profit: the P/E on operating profit is shown.
+NON_OPERATING_SHARE = 0.15
+# A tax rate outside these is a one-time tax item: the P/E on operating profit takes the standard rate (analyze.py).
+USUAL_TAX_RATES, STANDARD_TAX_RATE = (0.0, 0.5), 0.21
+# Why the forward P/E's history uses diluted EPS for the reported years (valuation.forward_band.eps_history.reason).
+EPS_REASONS = {
+    "other_currency": ("the company reports in another currency than its price, and FMP does not say which one its "
+                       "quarterly EPS list is in"),
+    "no_announcements": "FMP gave no quarterly EPS announcements for the company",
+    "quarters_missing": "FMP's list of the quarterly EPS the company announced has gaps",
+    "no_estimate": "there is no analysts' figure for the last reported year to check the announced EPS against",
+    "off_estimate": ("the quarterly EPS the company announced does not add up to the analysts' figure for the last "
+                     "reported year"),
+}
 GROWTH_SOURCES = {"user": "user input", "revenue_cagr_clamped_0_15": "historical revenue CAGR, clamped to 0-15%",
                   "default_5pct": "default (no usable revenue history)"}
 DCF_SKIPS = {
@@ -59,6 +73,7 @@ DCF_SKIPS = {
     "no_fx_rate": ("The statements are in another currency than the price and FMP has no exchange rate, so no DCF is "
                    "computed."),
     "fcf_not_positive": "Starting FCF is not positive; DCF not applicable.",
+    "fcf_missing": "FMP has no free cash flow for the period the valuation uses, so no DCF is computed.",
     "invalid_inputs": "DCF inputs invalid (discount rate must exceed terminal growth).",
 }
 REVERSE_DCF = {
@@ -200,6 +215,14 @@ def header(f):
                (f", converted from {fx.get('from')}" if fx else "") +
                (f" + TTM to {txt(ttm.get('end'))}{halves}" if ttm else " (TTM unavailable: using last fiscal year)") +
                f". Valuation uses {per.get('valuation_basis') or 'n/a'} figures. As of {f.get('as_of') or 'n/a'}.")
+    out.append(f"Method version {txt(f.get('method_version'))}.")
+    awaited = get(f, "data_quality", "cash_flow_awaited")
+    if awaited:
+        used = f.get("statements_through") or ""
+        out.append(f"\n**Newest cash flow statement missing:** FMP has the income statement to {awaited} but not the "
+                   f"cash flow statement yet, so " +
+                   (f"the figures stop at {used}." if used < awaited else
+                    f"{fys[-1] if fys else 'the last fiscal year'} has no free cash flow figures."))
     kind = c.get("kind") or "general"
     names = [MEASURES.get(k, k) for k in c.get("not_meaningful") or []]
     if kind != "general":
@@ -278,17 +301,48 @@ def statement_sections(f):
     return out
 
 
+def _non_operating_note(f):
+    """What the items outside operating income do to the P/E, when they are more than NON_OPERATING_SHARE of the
+    pre-tax profit of the period the valuation uses; else None (and when the P/E is missing or means little)."""
+    basis, now = periods(f)[-1:], get(f, "valuation", "now") or {}
+    y = basis[0] if basis else {}
+    items, pretax, share = (y.get(k) for k in ("non_operating_income", "pretax_income", "non_operating_share"))
+    if None in (items, pretax, share, now.get("pe")) or abs(share) <= NON_OPERATING_SHARE \
+            or "pe" in (get(f, "company", "not_meaningful") or []):
+        return None
+    if items > 0:
+        what = (f"{money(items)} of the {y['label']} pre-tax profit of {money(pretax)} ({pct(share)}) came from items "
+                f"outside operating income (for example gains on investments, a share in other companies' profits, "
+                f"interest income or a one-time payment)")
+    else:
+        what = (f"items outside operating income (for example losses on investments, a write-down or a one-time "
+                f"charge) took {money(-items)} off the {y['label']} pre-tax profit, leaving {money(pretax)}")
+    if now.get("pe_operating") is None:
+        return f"**Non-operating items:** {what}. Without them there is no profit, so no P/E."
+    rate, (lowest, highest) = y.get("effective_tax_rate"), USUAL_TAX_RATES
+    tax = "" if rate is None or lowest <= rate <= highest else \
+        f", and with tax at {pct_digits(STANDARD_TAX_RATE, 0)} instead of the reported {pct(rate)},"
+    return (f"**Non-operating items:** {what}. Without them{tax} the P/E is {mult(now['pe_operating'])}, not "
+            f"{mult(now['pe'])}.")
+
+
 def valuation_section(f):
     now = get(f, "valuation", "now") or {}
     vh = get(f, "valuation", "vs_own_history") or {}
     out = ["\n## 5. Valuation", f"Price {price_text(f)}, {get(f, 'periods', 'valuation_basis') or 'n/a'} fundamentals."]
     rows = []
-    for k, name in (("pe", "P/E"), ("ev_ebitda", "EV/EBITDA"), ("ps", "P/S"), ("p_fcf", "P/FCF"), ("pb", "P/B")):
+    outside = _non_operating_note(f)
+    for k, name in (("pe", "P/E"), ("pe_operating", "P/E on operating profit"), ("ev_ebitda", "EV/EBITDA"),
+                    ("ps", "P/S"), ("p_fcf", "P/FCF"), ("pb", "P/B")):
+        if k == "pe_operating" and not outside:
+            continue
         h = vh.get(k) or {}
         rng = f"{mult(h.get('min'))} - {mult(h.get('max'))}" if h.get("n") else "n/a"
         rows.append([name, mult(now.get(k)), mult(h.get("median")), rng, pct(h.get("vs_median"))])
     out.append(table(["Multiple", "Now", "Hist. median", "Hist. range", "Now vs median"], rows))
     out.append("\n(History = price on each fiscal-year-end date x that year's fundamentals.)")
+    if outside:
+        out.append(outside)
     if vh.get("status") in HISTORY_PROBLEMS:
         out.append(f"{HISTORY_PROBLEMS[vh['status']]}, so the fiscal-year-end history is not comparable.")
     out.append("\n" + table(["Measure", "Value"], [
@@ -329,6 +383,9 @@ def _band_missing(b, name, ev_why):
         return f"No forward {name} distribution: no net debt or share count for the enterprise value."
     if status == "ebitda_not_positive":
         return f"No forward {name} distribution: next-12-month EBITDA is not positive."
+    if status == "other_basis":
+        return (f"No forward {name} distribution: the analysts' EBITDA is on another basis than the company's (see "
+                f"below).")
     word = "earnings" if name == "P/E" else "EBITDA"
     return f"Not enough positive-{word} price history for a forward {name} distribution (needs about 6 months)."
 
@@ -378,7 +435,7 @@ def forward_section(f):
         out.append(f"{HISTORY_PROBLEMS[status]}, so the multiple history is not comparable and no distribution is "
                    f"shown.")
         return out
-    if status != "ok":
+    if status != "ok" and get(fb, "ev_ebitda", "status") != "other_basis":
         out.append("Not enough positive-earnings price history for a distribution of the forward multiples (needs "
                    "about 6 months).")
         return out
@@ -390,21 +447,38 @@ def forward_section(f):
             shown.append(key)
         else:
             out.append(_band_missing(b, name, ev_why))
-    out.append("\nForward P/E each day = close / next-12-month EPS: the fiscal year in progress and the one after it, "
-               "weighted by the time left in the year (reported EPS once a year is reported, the analysts' average "
-               "otherwise). This is how published forward P/E histories are built; a single fiscal year's EPS would "
-               "make the multiple jump at every year end for a fast grower and skew the range.")
+    if shown:
+        out.append("\nForward P/E each day = close / next-12-month EPS: the fiscal year in progress and the one after "
+                   "it, weighted by the time left in the year (reported EPS once a year is reported, the analysts' "
+                   "average otherwise). This is how published forward P/E histories are built; a single fiscal year's "
+                   "EPS would make the multiple jump at every year end for a fast grower and skew the range.")
+    hist = fb.get("eps_history") or {}
+    if "pe" in shown and hist.get("basis") == "analysts":
+        fy, eps, diluted = (hist.get("period") or [None])[-1], (hist.get("eps") or [None])[-1], \
+            latest(f, "statements", "eps_diluted")
+        out.append(f"Reported EPS here is the quarterly EPS the company announced, added up ({txt(fy)}: "
+                   f"{per_share(eps)}, against diluted EPS of {per_share(diluted)}). Analysts forecast on the same, "
+                   f"often adjusted, basis, so today's multiple and its history compare like with like.")
+    elif "pe" in shown and hist.get("reason") in EPS_REASONS:
+        out.append(f"Reported EPS here is diluted EPS from the income statement, because "
+                   f"{EPS_REASONS[hist['reason']]}.")
     if "ev_ebitda" in shown:
         out.append("EV each day = price x shares + net debt + minority interest of the latest reported fiscal year; "
                    "next-12-month EBITDA as for EPS above.")
     vr = get(f, "consensus", "vs_reported") or {}
     gap = vr.get("eps") or {}
-    if "pe" in shown and gap.get("gap") is not None and abs(gap["gap"]) > 0.05:
+    if "pe" in shown and hist.get("basis") != "analysts" and gap.get("gap") is not None and abs(gap["gap"]) > 0.05:
         out.append(f"Analysts' {txt(vr.get('fy'))} EPS ({per_share(gap.get('estimate'))}) differs from reported "
                    f"diluted EPS ({per_share(gap.get('reported'))}) by {pct(gap['gap'])}: the estimates may be on an "
                    f"adjusted (non-GAAP) basis, while the P/E history uses reported EPS for reported years.")
     gap = vr.get("ebitda") or {}
-    if "ev_ebitda" in shown and gap.get("gap") is not None and abs(gap["gap"]) > 0.10:
+    if get(fb, "ev_ebitda", "status") == "other_basis":
+        out.append(f"Analysts' {txt(vr.get('fy'))} EBITDA ({money(gap.get('estimate'))}) differs from the company's "
+                   f"operating income plus D&A ({money(gap.get('reported'))}) by {pct(gap.get('gap'))}, so they "
+                   f"measure something else (for example before stock-based compensation, or before a media company's "
+                   f"content amortization): the forward EV/EBITDA above does not compare with the EV/EBITDA in section "
+                   f"5.")
+    elif "ev_ebitda" in shown and gap.get("gap") is not None and abs(gap["gap"]) > 0.10:
         out.append(f"Analysts' {txt(vr.get('fy'))} EBITDA ({money(gap.get('estimate'))}) differs from reported EBITDA "
                    f"({money(gap.get('reported'))}) by {pct(gap['gap'])}: the estimates may be on an adjusted basis "
                    f"(for example before stock-based compensation), while the EV/EBITDA history uses reported EBITDA "
@@ -657,6 +731,13 @@ def data_notes(f, calls):
         out.append(f"- Statements are in {cm.get('statements')} and the price in {cm.get('price')}, and FMP has no "
                    f"exchange rate: the multiples, yields, multiple history, DCF and Altman Z are not computed; Altman "
                    f"Z'' does not use the price and is.")
+    last = (periods(f) or [{}])[-1]
+    if (last.get("content_amortization") or 0) > 0:
+        out.append(f"- EBITDA leaves out content amortization ({last['label']}: "
+                   f"{money(last['content_amortization'])}), which FMP counts as D&A: films and programmes are a "
+                   f"media company's running cost.")
+    for b in dq.get("borrowed_depreciation") or []:
+        out.append(f"- FMP has no full D&A for {txt(b.get('period'))}: EBITDA uses that of {txt(b.get('from'))}.")
     zeros = dq.get("suspect_zeros") or []
     if zeros:
         out.append("- FMP gives 0 for " + ", ".join(f"{z.get('field')} ({z.get('period')})" for z in zeros) +

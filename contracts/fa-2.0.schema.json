@@ -21,8 +21,8 @@
       "required": ["status", "now", "pctile", "p10", "p25", "median", "p75", "p90", "n"],
       "properties": {
         "status": {
-          "description": "ok; now_not_positive: the distribution exists but today's next-twelve-month figure is not positive; short_history: under about 6 months of days with a positive multiple; not_applicable: no EV multiple (financials, a captive finance arm, no exchange rate, or net debt or shares missing); ebitda_not_positive: next-twelve-month EBITDA is not positive; the others as forward_band.status",
-          "enum": ["ok", "now_not_positive", "no_estimates", "share_basis", "price_jump", "no_fx_rate", "short_history", "not_applicable", "ebitda_not_positive"]
+          "description": "ok; now_not_positive: the distribution exists but today's next-twelve-month figure is not positive; short_history: under about 6 months of days with a positive multiple; not_applicable: no EV multiple (financials, a captive finance arm, no exchange rate, or net debt or shares missing); ebitda_not_positive: next-twelve-month EBITDA is not positive; other_basis: the analysts' EBITDA for the last reported year is more than 25% off the company's (consensus.vs_reported.ebitda), so today's multiple and a history on the company's EBITDA would not compare; the others as forward_band.status",
+          "enum": ["ok", "now_not_positive", "no_estimates", "share_basis", "price_jump", "no_fx_rate", "short_history", "not_applicable", "ebitda_not_positive", "other_basis"]
         },
         "now": {"description": "today's multiple on next-twelve-month figures", "$ref": "#/$defs/num"},
         "pctile": {
@@ -173,7 +173,7 @@
       "description": "line items per fiscal year as reported; flows for the year, balances at its end",
       "type": "object",
       "additionalProperties": false,
-      "required": ["period", "end", "currency", "revenue", "gross_profit", "operating_income", "ebitda", "ebit", "net_income", "eps_diluted", "shares_diluted", "interest_expense", "rnd", "cash", "debt", "net_debt", "equity", "total_assets", "total_liabilities", "current_assets", "current_liabilities", "goodwill_intangibles", "minority_interest", "ocf", "capex", "fcf", "sbc", "buybacks", "dividends", "stock_issued"],
+      "required": ["period", "end", "currency", "revenue", "gross_profit", "operating_income", "depreciation_amortization", "content_amortization", "ebitda", "ebit", "non_operating_income", "pretax_income", "net_income", "eps_diluted", "shares_diluted", "interest_expense", "rnd", "cash", "debt", "net_debt", "equity", "total_assets", "total_liabilities", "current_assets", "current_liabilities", "goodwill_intangibles", "minority_interest", "ocf", "capex", "fcf", "sbc", "buybacks", "dividends", "stock_issued"],
       "properties": {
         "period": {
           "description": "fiscal year labels, oldest first (FY2025); every column below lines up with it",
@@ -189,11 +189,24 @@
         "revenue": {"description": "revenue", "$ref": "#/$defs/column"},
         "gross_profit": {"description": "gross profit", "$ref": "#/$defs/column"},
         "operating_income": {"description": "operating income", "$ref": "#/$defs/column"},
-        "ebitda": {
-          "description": "EBITDA as FMP reports it (else operating income + D&A)",
+        "depreciation_amortization": {
+          "description": "depreciation and amortization, without a media company's content amortization; a year FMP has none for: data_quality.borrowed_depreciation",
           "$ref": "#/$defs/column"
         },
-        "ebit": {"description": "EBIT (else operating income)", "$ref": "#/$defs/column"},
+        "content_amortization": {
+          "description": "amortization of films, series and programmes, which FMP counts in D&A (media companies whose cash flow statement shows it; else null); not in ebitda",
+          "$ref": "#/$defs/column"
+        },
+        "ebitda": {
+          "description": "operating income + depreciation_amortization, so without gains on investments, interest income and one-time items below operating income (financial companies: FMP's own EBITDA)",
+          "$ref": "#/$defs/column"
+        },
+        "ebit": {"description": "operating income (financial companies: FMP's own EBIT)", "$ref": "#/$defs/column"},
+        "non_operating_income": {
+          "description": "items outside operating income: pre-tax income + interest expense - operating income (financial companies, whose operating income is after interest: pre-tax income - operating income)",
+          "$ref": "#/$defs/column"
+        },
+        "pretax_income": {"description": "income before tax", "$ref": "#/$defs/column"},
         "net_income": {"description": "net income", "$ref": "#/$defs/column"},
         "eps_diluted": {"description": "diluted EPS", "$ref": "#/$defs/column"},
         "shares_diluted": {"description": "weighted average diluted shares", "$ref": "#/$defs/column"},
@@ -222,7 +235,7 @@
       "description": "standard ratios per fiscal year, lined up with statements.period (formulas in references/metrics.md)",
       "type": "object",
       "additionalProperties": false,
-      "required": ["gross_margin", "operating_margin", "net_margin", "ebitda_margin", "fcf_margin", "rnd_pct", "roe", "roa", "roic", "current_ratio", "quick_ratio", "debt_to_equity", "net_debt_to_ebitda", "interest_coverage", "fcf_conversion", "sbc_pct", "capex_pct", "revenue_yoy", "eps_yoy", "shares_yoy"],
+      "required": ["gross_margin", "operating_margin", "net_margin", "ebitda_margin", "fcf_margin", "rnd_pct", "non_operating_share", "effective_tax_rate", "roe", "roa", "roic", "current_ratio", "quick_ratio", "debt_to_equity", "net_debt_to_ebitda", "interest_coverage", "fcf_conversion", "sbc_pct", "capex_pct", "revenue_yoy", "eps_yoy", "shares_yoy"],
       "properties": {
         "gross_margin": {"description": "gross profit / revenue", "$ref": "#/$defs/column"},
         "operating_margin": {"description": "operating income / revenue", "$ref": "#/$defs/column"},
@@ -230,6 +243,14 @@
         "ebitda_margin": {"description": "EBITDA / revenue", "$ref": "#/$defs/column"},
         "fcf_margin": {"description": "FCF / revenue", "$ref": "#/$defs/column"},
         "rnd_pct": {"description": "R&D / revenue", "$ref": "#/$defs/column"},
+        "non_operating_share": {
+          "description": "non_operating_income / pre-tax income (null when pre-tax income <= 0)",
+          "$ref": "#/$defs/column"
+        },
+        "effective_tax_rate": {
+          "description": "income tax / pre-tax income (null when pre-tax income <= 0); ROIC and pe_operating use 21% when it is null or outside 0-50%",
+          "$ref": "#/$defs/column"
+        },
         "roe": {
           "description": "net income / average equity (null when equity <= 0 or income <= 0)",
           "$ref": "#/$defs/column"
@@ -259,19 +280,23 @@
       }
     },
     "ttm": {
-      "description": "the items of statements and metrics over the last four quarters (balances at the latest quarter end; the growth rates are null); null without quarterly statements",
+      "description": "the items of statements and metrics over the last four quarters that have all three statements (balances at the end of the last one; the growth rates are null); null without quarterly statements, and when no such four quarters end after the last fiscal year",
       "type": ["object", "null"],
       "additionalProperties": false,
-      "required": ["period", "end", "currency", "revenue", "gross_profit", "operating_income", "ebitda", "ebit", "net_income", "eps_diluted", "shares_diluted", "interest_expense", "rnd", "cash", "debt", "net_debt", "equity", "total_assets", "total_liabilities", "current_assets", "current_liabilities", "goodwill_intangibles", "minority_interest", "ocf", "capex", "fcf", "sbc", "buybacks", "dividends", "stock_issued", "gross_margin", "operating_margin", "net_margin", "ebitda_margin", "fcf_margin", "rnd_pct", "roe", "roa", "roic", "current_ratio", "quick_ratio", "debt_to_equity", "net_debt_to_ebitda", "interest_coverage", "fcf_conversion", "sbc_pct", "capex_pct", "revenue_yoy", "eps_yoy", "shares_yoy"],
+      "required": ["period", "end", "currency", "revenue", "gross_profit", "operating_income", "depreciation_amortization", "content_amortization", "ebitda", "ebit", "non_operating_income", "pretax_income", "net_income", "eps_diluted", "shares_diluted", "interest_expense", "rnd", "cash", "debt", "net_debt", "equity", "total_assets", "total_liabilities", "current_assets", "current_liabilities", "goodwill_intangibles", "minority_interest", "ocf", "capex", "fcf", "sbc", "buybacks", "dividends", "stock_issued", "gross_margin", "operating_margin", "net_margin", "ebitda_margin", "fcf_margin", "rnd_pct", "non_operating_share", "effective_tax_rate", "roe", "roa", "roic", "current_ratio", "quick_ratio", "debt_to_equity", "net_debt_to_ebitda", "interest_coverage", "fcf_conversion", "sbc_pct", "capex_pct", "revenue_yoy", "eps_yoy", "shares_yoy"],
       "properties": {
         "period": {"const": "TTM"},
-        "end": {"description": "end of the latest quarter", "$ref": "#/$defs/day"},
+        "end": {"description": "end of the last quarter in it", "$ref": "#/$defs/day"},
         "currency": {"$ref": "#/$defs/str"},
         "revenue": {"$ref": "#/$defs/num"},
         "gross_profit": {"$ref": "#/$defs/num"},
         "operating_income": {"$ref": "#/$defs/num"},
+        "depreciation_amortization": {"$ref": "#/$defs/num"},
+        "content_amortization": {"$ref": "#/$defs/num"},
         "ebitda": {"$ref": "#/$defs/num"},
         "ebit": {"$ref": "#/$defs/num"},
+        "non_operating_income": {"$ref": "#/$defs/num"},
+        "pretax_income": {"$ref": "#/$defs/num"},
         "net_income": {"$ref": "#/$defs/num"},
         "eps_diluted": {"$ref": "#/$defs/num"},
         "shares_diluted": {"$ref": "#/$defs/num"},
@@ -300,6 +325,8 @@
         "ebitda_margin": {"$ref": "#/$defs/num"},
         "fcf_margin": {"$ref": "#/$defs/num"},
         "rnd_pct": {"$ref": "#/$defs/num"},
+        "non_operating_share": {"$ref": "#/$defs/num"},
+        "effective_tax_rate": {"$ref": "#/$defs/num"},
         "roe": {"$ref": "#/$defs/num"},
         "roa": {"$ref": "#/$defs/num"},
         "roic": {"$ref": "#/$defs/num"},
@@ -350,9 +377,13 @@
           "description": "multiples today: today's price and market cap on the valuation basis period",
           "type": "object",
           "additionalProperties": false,
-          "required": ["pe", "ps", "pb", "ev_ebitda", "ev_sales", "p_fcf", "earnings_yield", "fcf_yield", "dividend_yield", "shareholder_yield"],
+          "required": ["pe", "pe_operating", "ps", "pb", "ev_ebitda", "ev_sales", "p_fcf", "earnings_yield", "fcf_yield", "dividend_yield", "shareholder_yield"],
           "properties": {
-            "pe": {"description": "price / diluted EPS", "$ref": "#/$defs/num"},
+            "pe": {"description": "market cap / net income", "$ref": "#/$defs/num"},
+            "pe_operating": {
+              "description": "the P/E without the items outside operating income: market cap / ((operating income - interest expense) x (1 - tax rate) - the minority interests' part of the profit); the tax rate is metrics.effective_tax_rate, or 21% when that is null or outside 0-50%; a financial company's operating income is already after interest",
+              "$ref": "#/$defs/num"
+            },
             "ps": {"description": "market cap / revenue", "$ref": "#/$defs/num"},
             "pb": {"description": "market cap / equity", "$ref": "#/$defs/num"},
             "ev_ebitda": {"description": "enterprise value / EBITDA", "$ref": "#/$defs/num"},
@@ -368,12 +399,16 @@
           "description": "the same multiples at each fiscal year end",
           "type": "object",
           "additionalProperties": false,
-          "required": ["period", "date", "price", "pe", "ps", "pb", "ev_ebitda", "ev_sales", "p_fcf", "fcf_yield"],
+          "required": ["period", "date", "price", "pe", "pe_operating", "ps", "pb", "ev_ebitda", "ev_sales", "p_fcf", "fcf_yield"],
           "properties": {
             "period": {"description": "fiscal year labels", "type": "array", "items": {"$ref": "#/$defs/str"}},
             "date": {"description": "fiscal year end", "type": "array", "items": {"$ref": "#/$defs/day"}},
             "price": {"description": "close on the fiscal year end", "$ref": "#/$defs/column"},
-            "pe": {"description": "price / diluted EPS", "$ref": "#/$defs/column"},
+            "pe": {"description": "market cap / net income", "$ref": "#/$defs/column"},
+            "pe_operating": {
+              "description": "the P/E without the items outside operating income, as in `now`",
+              "$ref": "#/$defs/column"
+            },
             "ps": {"description": "market cap / revenue", "$ref": "#/$defs/column"},
             "pb": {"description": "market cap / equity", "$ref": "#/$defs/column"},
             "ev_ebitda": {"description": "enterprise value / EBITDA", "$ref": "#/$defs/column"},
@@ -386,7 +421,7 @@
           "description": "each multiple today against its fiscal-year-end values",
           "type": "object",
           "additionalProperties": false,
-          "required": ["status", "basis", "pe", "ev_ebitda", "ps", "p_fcf", "pb"],
+          "required": ["status", "basis", "pe", "pe_operating", "ev_ebitda", "ps", "p_fcf", "pb"],
           "properties": {
             "status": {
               "description": "share_basis: the share count changed basis (a split or a big issue) inside the history; price_jump: the price history has a break. Either makes the history unreliable; no_fx_rate: statements and price in two currencies with no exchange rate, so no history",
@@ -394,6 +429,7 @@
             },
             "basis": {"const": "fiscal_year_end_close"},
             "pe": {"$ref": "#/$defs/vs_history"},
+            "pe_operating": {"$ref": "#/$defs/vs_history"},
             "ev_ebitda": {"$ref": "#/$defs/vs_history"},
             "ps": {"$ref": "#/$defs/vs_history"},
             "p_fcf": {"$ref": "#/$defs/vs_history"},
@@ -439,7 +475,7 @@
           "description": "the daily distribution of the next-twelve-month multiple over the lookback window: statistics only, never turned into prices",
           "type": "object",
           "additionalProperties": false,
-          "required": ["status", "lookback_years", "from", "to", "history_basis", "pe", "ev_ebitda"],
+          "required": ["status", "lookback_years", "from", "to", "history_basis", "eps_history", "pe", "ev_ebitda"],
           "properties": {
             "status": {
               "description": "no_estimates: fewer than two open fiscal years of consensus; no_fx_rate: statements and price in two currencies with no exchange rate",
@@ -451,6 +487,24 @@
             "history_basis": {
               "description": "each past day's next-twelve-month figures use reported results where the year is reported, else today's consensus",
               "const": "reported_then_consensus"
+            },
+            "eps_history": {
+              "description": "the EPS of the fiscal years already reported inside the window, as the forward P/E's history uses it; null with fewer than two open fiscal years of consensus",
+              "type": ["object", "null"],
+              "additionalProperties": false,
+              "required": ["basis", "reason", "period", "eps"],
+              "properties": {
+                "basis": {
+                  "description": "analysts: the quarterly EPS the company announced, added up over the year (the often adjusted basis analysts forecast on); reported: diluted EPS from the income statement",
+                  "enum": ["analysts", "reported"]
+                },
+                "reason": {
+                  "description": "why not analysts. other_currency: the company reports in another currency than its price; no_announcements: FMP lists none; quarters_missing: its list has gaps; no_estimate: no consensus for the last reported year to check against; off_estimate: the announced EPS of that year is more than 10% off its consensus",
+                  "enum": ["other_currency", "no_announcements", "quarters_missing", "no_estimate", "off_estimate", null]
+                },
+                "period": {"description": "fiscal year labels", "type": "array", "items": {"$ref": "#/$defs/str"}},
+                "eps": {"$ref": "#/$defs/column"}
+              }
             },
             "pe": {"$ref": "#/$defs/band"},
             "ev_ebitda": {"$ref": "#/$defs/band"}
@@ -539,8 +593,8 @@
           "required": ["status", "inputs", "value_per_share", "low", "high", "terminal_value_share", "sensitivity"],
           "properties": {
             "status": {
-              "description": "value_not_positive: net debt exceeds the discounted cash flows; skipped_financial: banks and insurers (FCF means little); skipped_captive_finance: an industrial company with a captive finance arm (its loan book is in the debt and cash flows); no_fx_rate: statements and price in two currencies with no exchange rate; fcf_not_positive: the starting FCF is not positive; invalid_inputs: the discount rate does not exceed terminal growth",
-              "enum": ["ok", "value_not_positive", "skipped_financial", "skipped_captive_finance", "no_fx_rate", "fcf_not_positive", "invalid_inputs", "unavailable"]
+              "description": "value_not_positive: net debt exceeds the discounted cash flows; skipped_financial: banks and insurers (FCF means little); skipped_captive_finance: an industrial company with a captive finance arm (its loan book is in the debt and cash flows); no_fx_rate: statements and price in two currencies with no exchange rate; fcf_not_positive: the starting FCF is not positive; fcf_missing: FMP has none for that period; invalid_inputs: the discount rate does not exceed terminal growth",
+              "enum": ["ok", "value_not_positive", "skipped_financial", "skipped_captive_finance", "no_fx_rate", "fcf_not_positive", "fcf_missing", "invalid_inputs", "unavailable"]
             },
             "inputs": {
               "type": ["object", "null"],
@@ -702,7 +756,7 @@
     "data_quality": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["fiscal_years", "ttm", "currency_mismatch", "fx", "suspect_zeros", "restricted", "errors", "route"],
+      "required": ["fiscal_years", "ttm", "currency_mismatch", "fx", "cash_flow_awaited", "borrowed_depreciation", "suspect_zeros", "restricted", "errors", "route"],
       "properties": {
         "fiscal_years": {"$ref": "#/$defs/int"},
         "ttm": {"type": "boolean"},
@@ -724,6 +778,20 @@
             "rate": {"description": "units of `to` per unit of `from`", "$ref": "#/$defs/num"},
             "date": {"$ref": "#/$defs/day"},
             "history": {"type": "boolean"}
+          }
+        },
+        "cash_flow_awaited": {
+          "description": "end of the newest period FMP has an income statement for but no cash flow statement yet; null when there is none. After statements_through: that quarter is not used. Equal to it: the last fiscal year has no cash flow figures",
+          "$ref": "#/$defs/day"
+        },
+        "borrowed_depreciation": {
+          "description": "periods FMP has no (or no full) D&A for: their depreciation_amortization, and so ebitda, uses the D&A of the fiscal year in `from`",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["period", "from"],
+            "properties": {"period": {"$ref": "#/$defs/str"}, "from": {"$ref": "#/$defs/str"}}
           }
         },
         "suspect_zeros": {
