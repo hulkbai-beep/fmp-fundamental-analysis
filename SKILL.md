@@ -41,8 +41,9 @@ If the user asks for the fundamental score, a target price or a price range, say
 
 ## Setup (once per machine)
 
-1. The API key must be in the environment variable `FMP_API_KEY`. Never write the key into
-   files in this skill or into chat output.
+1. The API key must be in the environment variable `FMP_API_KEY`. A private copy of this skill may instead bring the
+   key along in `fmp_api_key.txt` in its folder, for places without environment variables such as a chat on claude.ai.
+   Never open, print, copy or change that file, and never write the key into any other file or into chat output.
    - Windows (PowerShell): `setx FMP_API_KEY "your_key"`, then open a new terminal and restart Claude Code.
    - macOS / Linux: add `export FMP_API_KEY="your_key"` to `~/.zshrc` or `~/.bashrc`.
 2. Python 3.8+ is the only requirement (standard library only, no pip install).
@@ -445,6 +446,7 @@ clear-cache` empties it.
 | Symptom | Fix |
 |---|---|
 | `API key problem` | `FMP_API_KEY` missing or wrong; see Setup |
+| `network error ... Tunnel connection failed: 403` in a chat on claude.ai | The chat may not reach FMP. The user turns on "Allow network egress" under Settings > Capabilities > Code execution and file creation, adds `financialmodelingprep.com` to the allowed domains, and starts a new chat |
 | `does not cover TICKER` | Non-US symbol on a US-only plan; use the ADR or another source |
 | `looks like a non-US listing` | The ticker has a foreign exchange suffix (`SHOP.TO`, `VOD.L`); use the US ticker or ADR |
 | "Skipped (not in your FMP plan)" | Expected on Starter for peers / estimates / quarterly data; the analysis still works from annual statements |

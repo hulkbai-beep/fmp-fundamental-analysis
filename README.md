@@ -95,7 +95,7 @@ fmp-fundamental-analysis/
 
 ### 1. 设置 API key
 
-API key 只从环境变量 `FMP_API_KEY` 读取，不要写进本目录下的任何文件。
+API key 从环境变量 `FMP_API_KEY` 读取，不要写进会提交到 GitHub 的文件。
 
 Windows（PowerShell 或 CMD）：
 
@@ -106,6 +106,10 @@ setx FMP_API_KEY "你的key"
 macOS / Linux：把 `export FMP_API_KEY="你的key"` 加到 `~/.zshrc` 或 `~/.bashrc`（Mac 的详细步骤见第 4 步）。
 
 > `setx` 只对**新打开**的终端生效。设置完要重新打开终端，并重启 Claude，它才能读到新变量。
+
+**在 claude.ai 的聊天里用：** 那里不能设置环境变量。可以在自己用的那一份里放一个 `fmp_api_key.txt`（和 `SKILL.md` 放在一起，里面只写 key），再打包上传。没有设置环境变量时，脚本才会读它。
+- 这个文件已经写进 `.gitignore`，不会提交到 GitHub。带着它的文件夹、ZIP 和 skill 不要分享给别人，拿到的人都能看到 key；万一泄露，到 FMP 网站换一个新 key。
+- 还要让聊天能连上 FMP：在 claude.ai 的 [Settings > Capabilities](https://claude.ai/settings/capabilities) 里打开「Code execution and file creation」和「Allow network egress」，把 `financialmodelingprep.com` 加进允许的域名，然后开一个新聊天。
 
 脚本只连 FMP 官方接口 `https://financialmodelingprep.com`，并且始终验证 HTTPS 证书，不支持第三方代理。以前为代理设置过的 `FMP_BASE_URL`、`FMP_TLS_VERIFY`、`FMP_PATH_PREFIX`、`FMP_AUTH_STYLE` 已经不再读取，留着也没有影响。
 
@@ -376,6 +380,7 @@ python scripts/fmp_client.py clear-cache
 | 现象 | 原因 / 解决 |
 |---|---|
 | `FMP_API_KEY is not set` | 没设置 key，或设置后没重开终端/重启 Claude。见「设置 API key」 |
+| 在 claude.ai 的聊天里报 `Tunnel connection failed: 403` | 聊天连不上 FMP：没有打开联网，或允许的域名里没有 `financialmodelingprep.com`。见「设置 API key」，改完要开一个新聊天 |
 | `API key problem` / `key rejected` | key 错误或已过期。换成正确的 key 后重开终端/重启 Claude，见「设置 API key」 |
 | `does not cover TICKER` | 套餐只覆盖美股。港股、A 股可以试试对应的美股 ADR |
 | `No profile found for XXX` | 股票代码不对 |

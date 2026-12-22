@@ -95,7 +95,7 @@ Steps 1-3 below are mostly about Windows; **on a MacBook, go straight to step 4*
 
 ### 1. Set the API key
 
-The API key is read only from the environment variable `FMP_API_KEY`. Do not write it into any file in this folder.
+The API key is read from the environment variable `FMP_API_KEY`. Do not write it into a file that goes to GitHub.
 
 Windows (PowerShell or CMD):
 
@@ -106,6 +106,10 @@ setx FMP_API_KEY "your-key"
 macOS / Linux: add `export FMP_API_KEY="your-key"` to `~/.zshrc` or `~/.bashrc` (detailed Mac steps in step 4).
 
 > `setx` only applies to terminals opened **afterwards**. After setting it, open a new terminal and restart Claude so they can see the new variable.
+
+**In a chat on claude.ai** there are no environment variables to set. The copy you use yourself can bring the key along in a file `fmp_api_key.txt` (next to `SKILL.md`, holding only the key) before you zip and upload it. The scripts read it only when the environment variable is not set.
+- The file is in `.gitignore`, so it does not go to GitHub. Do not share a folder, ZIP or skill that holds it: whoever gets it can read the key. If it leaks, get a new key on FMP's website.
+- The chat must also be able to reach FMP: on claude.ai, under [Settings > Capabilities](https://claude.ai/settings/capabilities), turn on "Code execution and file creation" and "Allow network egress", add `financialmodelingprep.com` to the allowed domains, then start a new chat.
 
 The scripts connect only to FMP's official API at `https://financialmodelingprep.com`, always with HTTPS certificate verification on; third-party proxies are not supported. `FMP_BASE_URL`, `FMP_TLS_VERIFY`, `FMP_PATH_PREFIX` and `FMP_AUTH_STYLE`, once set for a proxy, are no longer read, so leftovers do no harm.
 
@@ -376,6 +380,7 @@ python scripts/fmp_client.py clear-cache
 | Symptom | Cause / fix |
 |---|---|
 | `FMP_API_KEY is not set` | The key is not set, or the terminal / Claude was not restarted afterwards. See "Set the API key" |
+| `Tunnel connection failed: 403` in a chat on claude.ai | The chat cannot reach FMP: network egress is off, or `financialmodelingprep.com` is not among the allowed domains. See "Set the API key"; after a change, start a new chat |
 | `API key problem` / `key rejected` | Wrong or expired key. Set the right key, then open a new terminal / restart Claude. See "Set the API key" |
 | `does not cover TICKER` | The plan covers US stocks only. For Hong Kong or mainland China listings, try the US ADR |
 | `No profile found for XXX` | Wrong ticker |
