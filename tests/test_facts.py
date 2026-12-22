@@ -259,9 +259,9 @@ def analysts_eps(r):
 
 
 def other_ebitda(r):
-    """The analysts' EBITDA is another measure than the company's, beside a forward P/E history."""
-    r["forward_bands"].update(ev_problem="other_basis", ev_band=None,
-                              pe_band=r["forward_bands"]["pe_band"] or FULL["QUAL"]["forward_bands"]["pe_band"])
+    """The analysts' EBITDA is another measure than the company's, beside a forward P/E history (QUAL's: TRAP has one of
+    its own, without a P/E for today, in some months only)."""
+    r["forward_bands"].update(ev_problem="other_basis", ev_band=None, pe_band=FULL["QUAL"]["forward_bands"]["pe_band"])
     return r
 
 
