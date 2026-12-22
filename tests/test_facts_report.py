@@ -3,7 +3,7 @@ Offline tests for scripts/facts_report.py, the facts report of v2.0. No API key 
 
     python -m unittest discover -s tests
 
-The report is rendered from the fa-2.0 documents of the synthetic companies in 19 cases (the 8 companies and the
+The report is rendered from the fa-2.0 documents of the synthetic companies in 21 cases (10 companies and the
 options that change the document). The tests check the sections and their order; that sections 1-4 and the peer
 table are the report of 8c5ceed byte for byte (tests/data holds those tables for 4 cases as that report printed
 them); that no judgement word appears; that ui/i18n.js has a Chinese translation for every text; that the macro
@@ -51,6 +51,8 @@ CASES = {
     "QTRS": ["QTRS", "--peers", "none"],
     "ADJE": ["ADJE", "--peers", "none"],
     "REIT": ["REIT", "--peers", "none"],
+    "MDIA": ["MDIA", "--peers", "none"],
+    "LAGS": ["LAGS", "--peers", "none"],
     "QTRS_no-ttm": ["QTRS", "--peers", "none", "--no-ttm"],
     "QUAL_no-market": ["QUAL", "--peers", "none", "--no-market"],
     "BANK_no-market": ["BANK", "--peers", "none", "--no-market"],
@@ -216,7 +218,7 @@ class Report(unittest.TestCase):
         self.assertFalse([n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.level])
 
     def test_every_case_renders_its_sections_in_order(self):
-        self.assertEqual(len(REPORTS), 19)
+        self.assertEqual(len(REPORTS), 21)
         for name, text in REPORTS.items():
             with self.subTest(name):
                 doc, lines = DOCS[name], text.splitlines()
@@ -591,6 +593,48 @@ def one_fiscal_year(f):
                                         **{k: None for k in ("pe", "ev_ebitda", "ps", "p_fcf", "pb")}}
 
 
+def non_operating(items, pretax, pe_operating, tax=0.2):
+    """The last fiscal year with `items` outside operating income in a pre-tax profit of `pretax`."""
+    def mutate(f):
+        f["statements"]["non_operating_income"][-1], f["statements"]["pretax_income"][-1] = items, pretax
+        f["metrics"]["non_operating_share"][-1] = items / pretax if pretax > 0 else None
+        f["metrics"]["effective_tax_rate"][-1] = tax
+        f["valuation"]["now"].update(pe=20.0, pe_operating=pe_operating)
+    return mutate
+
+
+def eps_history(basis, reason=None, gap=None):
+    def mutate(f):
+        f["valuation"]["forward_band"]["eps_history"] = {"basis": basis, "reason": reason, "period": [fy(-1), fy()],
+                                                         "eps": [41.5, 45.25]}
+        f["statements"]["eps_diluted"][-1] = 40.5
+        if gap:
+            f["consensus"]["vs_reported"].update(fy=fy(), eps={"estimate": 45.0, "reported": 40.5, "gap": gap})
+    return mutate
+
+
+def other_ebitda(status):
+    """The analysts' EBITDA is another measure than the company's; status: of the forward P/E's distribution."""
+    def mutate(f):
+        fb = f["valuation"]["forward_band"]
+        fb["ev_ebitda"] = band("other_basis")
+        if status != "ok":
+            fb.update(status=status, pe=band(status))
+        f["consensus"]["vs_reported"].update(fy=fy(), ebitda={"estimate": 3e10, "reported": 1.35e10, "gap": 11 / 9})
+    return mutate
+
+
+def cash_flow_awaited(day):
+    def mutate(f):
+        f["data_quality"]["cash_flow_awaited"] = day
+    return mutate
+
+
+def media_and_borrowed(f):
+    f["statements"]["content_amortization"][-1] = 17.5e9
+    f["data_quality"]["borrowed_depreciation"] = [{"period": "TTM", "from": fy()}]
+
+
 def no_years(f):
     for b in ("statements", "metrics"):
         f[b] = {k: [] for k in f[b]}
@@ -662,6 +706,49 @@ VARIATIONS = {
                                       "quote)."]),
     "peers without data": (peers_no_data, ["## 11. Peer comparison",
                                            "| NOPE | no data (plan restriction or unknown ticker) |"]),
+    "non-operating gain": (non_operating(30e9, 80e9, 31.0), [
+        "\n| P/E on operating profit | 31.0x | ",
+        f"**Non-operating items:** 30.00B of the {fy()} pre-tax profit of 80.00B (37.5%) came from items outside "
+        f"operating income (for example gains on investments, a share in other companies' profits, interest income or a "
+        f"one-time payment). Without them the P/E is 31.0x, not 20.0x."]),
+    "non-operating loss": (non_operating(-20e9, 40e9, 13.0), [
+        f"**Non-operating items:** items outside operating income (for example losses on investments, a write-down or "
+        f"a one-time charge) took 20.00B off the {fy()} pre-tax profit, leaving 40.00B. Without them the P/E is 13.0x, "
+        f"not 20.0x."]),
+    "no operating profit": (non_operating(50e9, 40e9, None), [
+        "\n| P/E on operating profit | n/a | ",
+        "(125.0%) came from items outside operating income", "Without them there is no profit, so no P/E."]),
+    "one-time tax": (non_operating(8e9, 40e9, 28.0, tax=-0.45), [
+        "Without them, and with tax at 21% instead of the reported -45.0%, the P/E is 28.0x, not 20.0x."]),
+    "EPS the company announced": (eps_history("analysts", gap=1 / 9), [
+        f"Reported EPS here is the quarterly EPS the company announced, added up ({fy()}: 45.25, against diluted EPS "
+        f"of 40.50). Analysts forecast on the same, often adjusted, basis, so today's multiple and its history compare "
+        f"like with like."]),
+    **{f"EPS history: {reason}": (eps_history("reported", reason, gap=1 / 9), [
+        f"Reported EPS here is diluted EPS from the income statement, because {why}.",
+        f"Analysts' {fy()} EPS (45.00) differs from reported diluted EPS (40.50) by 11.1%: the estimates may be on an "
+        f"adjusted (non-GAAP) basis, while the P/E history uses reported EPS for reported years."])
+       for reason, why in R.EPS_REASONS.items()},
+    "analysts' EBITDA on another basis": (other_ebitda("ok"), [
+        "\n| EV/EBITDA | next-12-month EBITDA", "-year forward P/E on next-12-month EPS: 25th percentile",
+        "No forward EV/EBITDA distribution: the analysts' EBITDA is on another basis than the company's (see below).",
+        f"Analysts' {fy()} EBITDA (30.00B) differs from the company's operating income plus D&A (13.50B) by 122.2%, "
+        f"so they measure something else (for example before stock-based compensation, or before a media company's "
+        f"content amortization): the forward EV/EBITDA above does not compare with the EV/EBITDA in section 5."]),
+    "another basis and no P/E history": (other_ebitda("short_history"), [
+        "Not enough positive-earnings price history for a forward P/E distribution (needs about 6 months).",
+        "No forward EV/EBITDA distribution: the analysts' EBITDA is on another basis than the company's (see below).",
+        f"Analysts' {fy()} EBITDA (30.00B) differs from the company's operating income plus D&A"]),
+    "no cash flow statement: a quarter": (cash_flow_awaited(f"{fake_fmp.LAST_FY + 1}-03-31"), [
+        f"\n**Newest cash flow statement missing:** FMP has the income statement to {fake_fmp.LAST_FY + 1}-03-31 but "
+        f"not the cash flow statement yet, so the figures stop at {fake_fmp.LAST_FY}-12-31.\n"]),
+    "no cash flow statement: the year": (cash_flow_awaited(f"{fake_fmp.LAST_FY}-12-31"), [
+        f"\n**Newest cash flow statement missing:** FMP has the income statement to {fake_fmp.LAST_FY}-12-31 but not "
+        f"the cash flow statement yet, so {fy()} has no free cash flow figures.\n"]),
+    "DCF without a free cash flow": (dcf_status("fcf_missing"), [R.DCF_SKIPS["fcf_missing"]]),
+    "content amortization, borrowed D&A": (media_and_borrowed, [
+        f"- EBITDA leaves out content amortization ({fy()}: 17.50B)",
+        f"- FMP has no full D&A for TTM: EBITDA uses that of {fy()}."]),
     "one fiscal year": (one_fiscal_year, [f"Data basis: annual {fy()} in USD",
                                           "Last column: compound annual growth (CAGR), which needs at least 2 fiscal "
                                           "years."]),
@@ -696,6 +783,46 @@ class StatusCodes(unittest.TestCase):
         self.assertNotIn("Peer median", report(peers_no_data))
         self.assertNotIn("EV each day", report(ev_not_applicable))
         self.assertIn("Forward P/E each day", report(ev_not_applicable))
+        self.assertNotIn("each day", report(other_ebitda("short_history")))    # nothing that needs explaining
+        self.assertNotIn("differs from reported diluted EPS", report(eps_history("analysts", gap=0.6)))
+
+    def test_when_the_non_operating_items_are_shown(self):
+        """More than 15% of the pre-tax profit either way, with a P/E that means something for the company."""
+        def shown(mutate, change=None):
+            doc = copy.deepcopy(DOCS["QUAL"])
+            mutate(doc)
+            if change:
+                change(doc)
+            text = R.render(doc)
+            self.assertEqual("**Non-operating items:**" in text, "| P/E on operating profit |" in text)
+            return "**Non-operating items:**" in text
+        self.assertEqual(R.NON_OPERATING_SHARE, 0.15)
+        self.assertEqual([shown(non_operating(share * 40e9, 40e9, 25.0)) for share in (0.15, 0.16, -0.15, -0.16)],
+                         [False, True, False, True])
+        gain = non_operating(20e9, 40e9, 25.0)
+        self.assertTrue(shown(gain))
+        self.assertFalse(shown(gain, lambda f: f["valuation"]["now"].update(pe=None)))
+        self.assertFalse(shown(gain, lambda f: f["company"].update(kind="reit", not_meaningful=["pe", "altman"])))
+        self.assertFalse(shown(non_operating(20e9, -5e9, None)))      # a loss before tax: no share of a profit
+        self.assertFalse(shown(lambda f: [f["statements"].pop(k) for k in ("non_operating_income", "pretax_income")]))
+
+    def test_the_offline_companies_show_them(self):
+        """MDIA: a one-time gain, programmes in FMP's D&A and in the analysts' EBITDA; LAGS: a quarter without its
+        cash flow statement; ADJE: adjusted EPS."""
+        media, lags, adjusted = (REPORTS[k] for k in ("MDIA", "LAGS", "ADJE"))
+        for part in ("**Non-operating items:** ", "| P/E on operating profit | ",
+                     "No forward EV/EBITDA distribution: the analysts' EBITDA is on another basis",
+                     "- EBITDA leaves out content amortization (TTM: ",
+                     f"because {R.EPS_REASONS['off_estimate']}."):
+            self.assertIn(part, media)
+        last = fake_fmp.LAST_FY + 1
+        self.assertIn(f"FMP has the income statement to {last}-06-30 but not the cash flow statement yet, so the "
+                      f"figures stop at {last}-03-31.", lags)
+        self.assertIn("Reported EPS here is the quarterly EPS the company announced, added up", adjusted)
+        for text in (REPORTS["QUAL"], REPORTS["QTRS"]):
+            for part in ("Non-operating items", "content amortization", "Newest cash flow statement missing"):
+                self.assertNotIn(part, text)
+        self.assertTrue(all(f"\nMethod version {F.METHOD_VERSION}.\n" in t for t in REPORTS.values()))
 
 
 if __name__ == "__main__":

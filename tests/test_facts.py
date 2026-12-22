@@ -28,7 +28,7 @@ import fake_fmp  # noqa: E402
 
 SCHEMA = json.loads((ROOT / "contracts" / f"{F.FACTS}.schema.json").read_text(encoding="utf-8"))
 SAVED = json.loads((ROOT / "tests" / "data" / "saved_8c5ceed.json").read_text(encoding="utf-8"))["cases"]
-SCENARIOS = ("QUAL", "TRAP", "BANK", "EXCH", "UTIL", "QTRS", "ADJE", "REIT", "ADRX", "HALF", "LEND")
+SCENARIOS = ("QUAL", "TRAP", "BANK", "EXCH", "UTIL", "QTRS", "ADJE", "REIT", "ADRX", "HALF", "LEND", "MDIA", "LAGS")
 FULL, DOCS = {}, {}   # analyze()'s internal results in their JSON form, and their fa-2.0 documents
 
 # No key, and no code, may hold one of these words (models.piotroski.score is the model's own name for its count).
@@ -87,7 +87,15 @@ def jsonable(x):
 ADDED_SINCE_8C5CEED = {
     "company.captive_finance": False, "company.revenue_basis": "reported", "periods.ttm_basis": None,
     "data_quality.fx": None, "data_quality.suspect_zeros": [],
+    # 2.2.0
+    "valuation.now.pe_operating": None, "valuation.vs_own_history.pe_operating": None,
+    "valuation.forward_band.eps_history": None, "data_quality.cash_flow_awaited": None,
+    "data_quality.borrowed_depreciation": [],
 }
+# The per-period columns it gained (2.2.0), which the TTM has too. A v1.x result holds the pre-tax income only.
+ADDED_COLUMNS = {"statements": ("depreciation_amortization", "content_amortization", "non_operating_income",
+                                "pretax_income"),
+                 "metrics": ("non_operating_share", "effective_tax_rate"), "valuation.history": ("pe_operating",)}
 
 
 def without_added(doc, saved=None):
@@ -101,6 +109,17 @@ def without_added(doc, saved=None):
             want = "quarters" if path == "periods.ttm_basis" and saved.get("ttm") else value
             assert node[key] == want, (path, node[key], want)
         del node[key]
+    for block, columns in ADDED_COLUMNS.items():
+        for key in columns:
+            col = at(doc, block).pop(key)
+            if saved is not None:
+                want = [y["pretax_income"] for y in saved["years"]] if key == "pretax_income" else [None] * len(col)
+                assert col == want, (block, key, col, want)
+            if doc["ttm"] and block != "valuation.history":
+                value = doc["ttm"].pop(key)
+                if saved is not None:
+                    want = saved["ttm"]["pretax_income"] if key == "pretax_income" else None
+                    assert value == want, ("ttm", key, value, want)
     return doc
 
 
@@ -222,6 +241,36 @@ def no_industry_pe(r):
     return r
 
 
+def no_cash_flow(r):
+    """The last fiscal year's cash flow statement is not there yet: no free cash flow to start a DCF from, D&A of the
+    year before."""
+    last, before = r["years"][-1], r["years"][-2]
+    last.update(ocf=None, capex=None, fcf=None, da_from=before["label"])
+    r["dcf"] = {"skipped": f"Starting FCF ({last['label']} FCF) is not available; DCF not applicable."}
+    r["cash_flow_awaited"] = last["date"]
+    return r
+
+
+def analysts_eps(r):
+    """The forward P/E's history on the EPS the company announced."""
+    r["forward_bands"]["eps_history"] = {"basis": "analysts", "reason": None,
+                                         "eps": [(y["date"], y["label"], 9.5) for y in r["years"][-2:]]}
+    return r
+
+
+def other_ebitda(r):
+    """The analysts' EBITDA is another measure than the company's, beside a forward P/E history."""
+    r["forward_bands"].update(ev_problem="other_basis", ev_band=None,
+                              pe_band=r["forward_bands"]["pe_band"] or FULL["QUAL"]["forward_bands"]["pe_band"])
+    return r
+
+
+def other_ebitda_after_losses(r):
+    """The same without a forward P/E history: each of the two multiples has its own reason."""
+    r["forward_bands"].update(ev_problem="other_basis", ev_band=None, pe_band=None)
+    return r
+
+
 def short_history(r):
     """Estimates, but too little price history for a forward band, and no fiscal-year-end history either."""
     r["forward_bands"].update(pe_band=None, ev_band=None)
@@ -247,6 +296,19 @@ VARIATIONS = (
     (no_rates, {"rates.date": None, "rates.treasury_10y": None}),
     (no_industry_pe, {"valuation.vs_group.industry.status": "unavailable", "valuation.vs_group.industry.premium": None,
                       "valuation.vs_group.sector.status": "ok"}),
+    (no_cash_flow, {"models.dcf.status": "fcf_missing", "models.reverse_dcf.status": "no_dcf",
+                    "data_quality.cash_flow_awaited": f"{fake_fmp.LAST_FY}-12-31",
+                    "data_quality.borrowed_depreciation": [{"period": f"FY{fake_fmp.LAST_FY}",
+                                                            "from": f"FY{fake_fmp.LAST_FY - 1}"}]}),
+    (analysts_eps, {"valuation.forward_band.eps_history": {
+        "basis": "analysts", "reason": None, "period": [f"FY{fake_fmp.LAST_FY - 1}", f"FY{fake_fmp.LAST_FY}"],
+        "eps": [9.5, 9.5]}}),
+    (other_ebitda, {"valuation.forward_band.status": "ok", "valuation.forward_band.pe.status": "ok",
+                    "valuation.forward_band.ev_ebitda.status": "other_basis",
+                    "valuation.forward_band.ev_ebitda.median": None}),
+    (other_ebitda_after_losses, {"valuation.forward_band.status": "short_history",
+                                 "valuation.forward_band.pe.status": "short_history",
+                                 "valuation.forward_band.ev_ebitda.status": "other_basis"}),
     (short_history, {"valuation.forward_band.status": "short_history",
                      "valuation.forward_band.pe.status": "short_history", "valuation.vs_own_history.pe": None}),
 )
@@ -257,7 +319,7 @@ class Schema(unittest.TestCase):
     def test_version_matches_the_module(self):
         self.assertEqual(SCHEMA["properties"]["contract"]["const"], F.FACTS)
         self.assertEqual(SCHEMA["$id"], F.FACTS)
-        self.assertEqual((F.FACTS, F.METHOD_VERSION, F.LEGACY_METHOD_VERSION), ("fa-2.0", "2.1.0", "2.0.0"))
+        self.assertEqual((F.FACTS, F.METHOD_VERSION, F.LEGACY_METHOD_VERSION), ("fa-2.0", "2.2.0", "2.0.0"))
         self.assertEqual({f["method_version"] for f in DOCS.values()}, {F.METHOD_VERSION})
 
     def test_every_object_always_has_all_its_keys(self):
@@ -315,6 +377,7 @@ class Documents(unittest.TestCase):
         r, f = FULL["QUAL"], DOCS["QUAL"]
         self.assertEqual(f["statements"]["revenue"], [y["revenue"] for y in r["years"]])
         self.assertEqual(f["statements"]["eps_diluted"], [y["eps"] for y in r["years"]])
+        self.assertEqual(f["statements"]["depreciation_amortization"], [y["da"] for y in r["years"]])
         self.assertEqual(f["metrics"]["roic"], [y["roic"] for y in r["years"]])
         self.assertEqual(f["price"]["value"], r["current"]["price"])
         self.assertEqual(f["valuation"]["now"]["pe"], r["current"]["pe"])
@@ -349,6 +412,15 @@ class Documents(unittest.TestCase):
         self.assertEqual(qtrs["statements_through"], qtrs["ttm"]["end"])
         self.assertIsNone(DOCS["QUAL"]["ttm"])
         self.assertGreater(adje["consensus"]["vs_reported"]["eps"]["gap"], 0.5)   # analysts forecast adjusted EPS
+        # whose EPS the reported years of the forward P/E's history take
+        self.assertEqual({s: (f["valuation"]["forward_band"]["eps_history"]["basis"],
+                              f["valuation"]["forward_band"]["eps_history"]["reason"]) for s, f in DOCS.items()},
+                         {**{s: ("reported", "no_estimate") for s in SCENARIOS}, "ADJE": ("analysts", None),
+                          "ADRX": ("reported", "other_currency"), "MDIA": ("reported", "off_estimate")})
+        # analysts' EBITDA before content amortization, the company's after it
+        self.assertEqual(DOCS["MDIA"]["valuation"]["forward_band"]["ev_ebitda"]["status"], "other_basis")
+        self.assertEqual({s: f["data_quality"]["cash_flow_awaited"] for s, f in DOCS.items()
+                          if f["data_quality"]["cash_flow_awaited"]}, {"LAGS": f"{fake_fmp.LAST_FY + 1}-06-30"})
 
     def test_variations_say_why_values_are_missing(self):
         for change, want in VARIATIONS:
@@ -383,7 +455,8 @@ class Documents(unittest.TestCase):
             self.assertNotIn("margin_of_safety", r["dcf"], sym)
             self.assertNotIn("price_target", r["analyst"], sym)
             self.assertEqual(set(r["forward_bands"]), {"lookback_years", "pe_band", "ev_band", "band_problem",
-                                                       "trailing_problem", "forward"}, sym)
+                                                       "trailing_problem", "ev_problem", "eps_history",
+                                                       "forward"}, sym)
             self.assertEqual(set(r["forward_bands"]["forward"]), {"at", "fy", "date", "uses", "weight", "eps",
                                                                   "eps_low", "eps_high", "ebitda"}, sym)
             self.assertEqual(set(r["market"]), {"rates", "erp", "capm", "sector"}, sym)   # no --macro

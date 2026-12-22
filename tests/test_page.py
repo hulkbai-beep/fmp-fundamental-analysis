@@ -182,6 +182,13 @@ class Engine(unittest.TestCase):
         for absent in (".profile", ".current", "r.years"):
             self.assertNotIn(absent, SCRIPT)
 
+    def test_the_pe_tile_adds_the_pe_on_operating_profit_when_the_report_does(self):
+        """The same limit as the report's note, and only next to a P/E that means something for the company."""
+        import facts_report as R
+        self.assertIn(f"const NON_OPERATING_SHARE = {R.NON_OPERATING_SHARE};", SCRIPT)
+        self.assertIn("now.pe_operating != null && Math.abs(share ?? 0) > NON_OPERATING_SHARE", SCRIPT)
+        self.assertIn('nm.has("pe") ? kind : noFx || (now.pe != null ? [mult(now.pe), basis + peOp]', SCRIPT)
+
     def test_there_is_no_tls_notice(self):
         """The client always verifies FMP's HTTPS certificate, so neither the report nor the page has a note that
         verification was off."""

@@ -24,8 +24,11 @@ Conventions:
   versions          "contract" stays the version key; 2.x only adds fields, renaming or removing one is fa-3.0;
                     method_version moves when a formula or a data check changes (2.1.0: currency conversion,
                     half-year TTM, fee-based credit services and asset managers, FMP's filled-in zeros, banks' net
-                    revenue and more measures not meaningful for lenders, captive finance arms). A result saved by
-                    v1.x keeps 2.0.0, the methods its numbers were computed with.
+                    revenue and more measures not meaningful for lenders, captive finance arms; 2.2.0: EBITDA from
+                    operating income, media companies' content amortization apart from D&A, the P/E on operating
+                    profit, the forward P/E history on the analysts' EPS, the last complete TTM while a cash flow
+                    statement is missing). A result saved by v1.x keeps 2.0.0, the methods its numbers were computed
+                    with.
 
 contracts/fa-2.0.schema.json describes every field; tests/test_facts.py checks the shape, the absence of
 judgement words, and that results saved by earlier versions convert to the same documents as before.
@@ -39,14 +42,16 @@ import sys
 from pathlib import Path
 
 FACTS = "fa-2.0"
-METHOD_VERSION = "2.1.0"
+METHOD_VERSION = "2.2.0"
 # Results saved by v1.x carry no method_version: their numbers were computed with the 2.0.0 methods.
 LEGACY_METHOD_VERSION = "2.0.0"
 
 # statement line items per period: (fa-2.0 name, analyze.py name)
 STATEMENT_FIELDS = (
     ("revenue", "revenue"), ("gross_profit", "gross_profit"), ("operating_income", "operating_income"),
-    ("ebitda", "ebitda"), ("ebit", "ebit"), ("net_income", "net_income"), ("eps_diluted", "eps"),
+    ("depreciation_amortization", "da"), ("content_amortization", "content_amortization"),
+    ("ebitda", "ebitda"), ("ebit", "ebit"), ("non_operating_income", "non_operating_income"),
+    ("pretax_income", "pretax_income"), ("net_income", "net_income"), ("eps_diluted", "eps"),
     ("shares_diluted", "shares"), ("interest_expense", "interest_expense"), ("rnd", "rnd"),
     ("cash", "cash"), ("debt", "debt"), ("net_debt", "net_debt"), ("equity", "equity"),
     ("total_assets", "total_assets"), ("total_liabilities", "total_liabilities"),
@@ -58,13 +63,14 @@ STATEMENT_FIELDS = (
 # standard ratios per period (same names as analyze.py); formulas in references/metrics.md
 METRIC_FIELDS = (
     "gross_margin", "operating_margin", "net_margin", "ebitda_margin", "fcf_margin", "rnd_pct",
-    "roe", "roa", "roic", "current_ratio", "quick_ratio", "debt_to_equity", "net_debt_to_ebitda",
-    "interest_coverage", "fcf_conversion", "sbc_pct", "capex_pct", "revenue_yoy", "eps_yoy", "shares_yoy",
+    "non_operating_share", "effective_tax_rate", "roe", "roa", "roic", "current_ratio", "quick_ratio", "debt_to_equity",
+    "net_debt_to_ebitda", "interest_coverage", "fcf_conversion", "sbc_pct", "capex_pct", "revenue_yoy", "eps_yoy",
+    "shares_yoy",
 )
-MULTIPLES = ("pe", "ps", "pb", "ev_ebitda", "ev_sales", "p_fcf", "earnings_yield", "fcf_yield", "dividend_yield",
-             "shareholder_yield")
-HISTORY_MULTIPLES = ("pe", "ps", "pb", "ev_ebitda", "ev_sales", "p_fcf", "fcf_yield")
-VS_HISTORY = ("pe", "ev_ebitda", "ps", "p_fcf", "pb")
+MULTIPLES = ("pe", "pe_operating", "ps", "pb", "ev_ebitda", "ev_sales", "p_fcf", "earnings_yield", "fcf_yield",
+             "dividend_yield", "shareholder_yield")
+HISTORY_MULTIPLES = ("pe", "pe_operating", "ps", "pb", "ev_ebitda", "ev_sales", "p_fcf", "fcf_yield")
+VS_HISTORY = ("pe", "pe_operating", "ev_ebitda", "ps", "p_fcf", "pb")
 CAGR_FIELDS = ("revenue", "gross_profit", "operating_income", "net_income", "eps", "fcf", "shares")
 ESTIMATE_FIELDS = (("fy", "fy"), ("date", "date"), ("ended", "ended"), ("analysts", "analysts"),
                    ("eps_avg", "eps_avg"), ("eps_low", "eps_low"), ("eps_high", "eps_high"),
@@ -96,7 +102,7 @@ CAPTIVE_NOT_MEANINGFUL = ["net_debt", "net_debt_to_ebitda", "debt_to_equity", "i
 # analyze.py's English texts -> codes (needed for files saved before these codes existed)
 DCF_SKIPS = (("Financial-sector", "skipped_financial"), ("captive finance", "skipped_captive_finance"),
              ("no exchange rate", "no_fx_rate"), ("not positive", "fcf_not_positive"),
-             ("inputs invalid", "invalid_inputs"))
+             ("not available", "fcf_missing"), ("inputs invalid", "invalid_inputs"))
 PIOTROSKI_TESTS = {
     "ROA > 0": "roa_positive", "Operating cash flow > 0": "ocf_positive", "ROA improved": "roa_improved",
     "Cash flow > net income (accruals)": "ocf_above_net_income", "Long-term leverage fell": "leverage_fell",
@@ -286,6 +292,18 @@ def _band(b, why_missing):
     return out
 
 
+def _eps_history(pr):
+    """The EPS of the fiscal years already reported in the forward P/E's history: basis "analysts" (the quarterly EPS
+    the company announced, on the adjusted basis analysts forecast, added up) or "reported" (diluted EPS), and why
+    not the former; null without estimates and in results saved by v1.x."""
+    h = pr.get("eps_history")
+    if not h:
+        return None
+    rows = h.get("eps") or []
+    return {"basis": h.get("basis"), "reason": h.get("reason"), "period": [label for _, label, _ in rows],
+            "eps": [_num(v) for _, _, v in rows]}
+
+
 def _forward_band(r):
     pr = _bands(r)
     pe, ev = pr.get("pe_band"), pr.get("ev_band")
@@ -306,10 +324,13 @@ def _forward_band(r):
         pe_why = "short_history"
         ev_why = ("not_applicable" if _ev_not_applicable(r)
                   or _num(basis.get("net_debt")) is None or not shares else
+                  "other_basis" if pr.get("ev_problem") == "other_basis" else
                   "ebitda_not_positive" if not ebitda or ebitda <= 0 else "short_history")
+    elif status == "short_history" and pr.get("ev_problem") == "other_basis":
+        ev_why = "other_basis"
     return {"status": status, "lookback_years": _int(pr.get("lookback_years")), "from": _day(first.get("from")),
             "to": _day(first.get("to")), "history_basis": "reported_then_consensus",
-            "pe": _band(pe, pe_why), "ev_ebitda": _band(ev, ev_why)}
+            "eps_history": _eps_history(pr), "pe": _band(pe, pe_why), "ev_ebitda": _band(ev, ev_why)}
 
 
 def _vs_own_history(r):
@@ -484,7 +505,9 @@ def _data_quality(r):
     px = (r.get("profile") or {}).get("currency")
     return {"fiscal_years": len(years), "ttm": bool(r.get("ttm")),
             "currency_mismatch": {"statements": stmt, "price": px} if stmt and px and stmt != px else None,
-            "fx": _fx(r),
+            "fx": _fx(r), "cash_flow_awaited": _day(r.get("cash_flow_awaited")),
+            "borrowed_depreciation": [{"period": y.get("label"), "from": y["da_from"]}
+                                      for y in years[-1:] + [r.get("ttm") or {}] if y.get("da_from")],
             "suspect_zeros": [{"period": z.get("period"), "field": FIELD_NAMES.get(z.get("field"), z.get("field"))}
                               for z in r.get("suspect_zeros") or []],
             "restricted": sorted(meta.get("restricted") or []), "errors": sorted(meta.get("errors") or []),

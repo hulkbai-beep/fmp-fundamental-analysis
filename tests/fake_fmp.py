@@ -17,6 +17,12 @@ Scenarios:
   ADRX  an ADR whose statements and analyst estimates are in JPY while the price is in USD (FMP forex has JPYUSD)
   HALF  a company that reports every six months: FMP lists its half-years as quarters
   LEND  a bank whose FMP revenue is gross (interest income plus other revenue), with interest expense to net
+  MDIA  a streaming company: FMP's D&A holds the amortization of its programmes, a one-time gain in the last fiscal
+        year, analysts' EBITDA before the programmes' amortization
+  LAGS  a company with quarterly statements whose newest quarter has no cash flow statement yet
+
+Every company has an earnings calendar (the EPS it announced each quarter); QUAL also has FMP's list of peers and
+the companies of its industry.
 """
 from __future__ import annotations
 
@@ -113,6 +119,7 @@ def _company(sym, revenue, gm, om, shares, cash, debt, sbc_pct, fcf_ratio, inter
                "exchangeShortName": "NASDAQ", "currency": "USD", "country": "US", "fullTimeEmployees": "1000",
                "description": f"Synthetic company used by the offline tests ({sym}).", "changePercentage": 0.5}
     return {"profile": profile, "inc": inc, "bs": bs, "cf": cf, "est": est, "prices": prices, "quarters": q,
+            "announced_x": eps_x,
             "target": {"targetConsensus": price * 1.2, "targetMedian": price * 1.18, "targetHigh": price * 1.5,
                        "targetLow": price * 0.9}}
 
@@ -218,24 +225,67 @@ def _in_currency(c, rate, currency):
     return c
 
 
-def _halves(inc, bs, cf):
-    """Four half-years (FMP lists them as quarters Q2 / Q4): H2 of the year before the last fiscal year, H1 and H2 of
-    the last one and H1 of the year after it, each half of that fiscal year's flows (the year after: the last year's
-    flows x 1.1); the balance sheet at the latest half-year end."""
-    by_fy = {int(r["fiscalYear"]): (r, f) for r, f in zip(inc, cf)}
-    out_i, out_c = [], []
-    for fy, month in ((LAST_FY - 1, 12), (LAST_FY, 6), (LAST_FY, 12), (LAST_FY + 1, 6)):
-        r, f = by_fy.get(fy, by_fy[LAST_FY])
-        x = 1.1 if fy > LAST_FY else 1.0
-        meta = {"date": dt.date(fy, month, 30 if month == 6 else 31).isoformat(), "fiscalYear": str(fy),
-                "period": "Q2" if month == 6 else "Q4"}
-        out_i.append({**meta, "reportedCurrency": r["reportedCurrency"],
-                      "weightedAverageShsOutDil": r["weightedAverageShsOutDil"],
-                      **{k: v * x / 2 for k, v in r.items()
-                         if isinstance(v, float) and k != "weightedAverageShsOutDil"}})
-        out_c.append({**meta, **{k: v * x / 2 for k, v in f.items() if isinstance(v, float)}})
-    qb = [dict(bs[-1], date=out_i[-1]["date"], fiscalYear=str(LAST_FY + 1), period="Q2")]
-    return {"income-statement": out_i, "cash-flow-statement": out_c, "balance-sheet-statement": qb}
+def _interim(inc, bs, cf, ends):
+    """Interim statements ending in `ends` [(year, month)], oldest first and evenly spaced: quarters, or half-years
+    (which FMP lists as quarters Q2 / Q4). Each holds an equal part of its fiscal year's flows (the year after the
+    last one: that one's flows x 1.1) and the balance sheet of the year (the year after: the last year's)."""
+    by_fy = {int(r["fiscalYear"]): rows for rows in zip(inc, bs, cf) for r in rows[:1]}
+    per_year = 12 // ((ends[1][0] - ends[0][0]) * 12 + ends[1][1] - ends[0][1])
+    out = {"income-statement": [], "balance-sheet-statement": [], "cash-flow-statement": []}
+    for fy, month in ends:
+        r, b, f = by_fy.get(fy, by_fy[LAST_FY])
+        x = (1.1 if fy > LAST_FY else 1.0) / per_year
+        meta = {"date": dt.date(fy, month, 30 if month in (6, 9) else 31).isoformat(), "fiscalYear": str(fy),
+                "period": f"Q{month // 3}"}
+        out["income-statement"].append({**meta, "reportedCurrency": r["reportedCurrency"],
+                                        "weightedAverageShsOutDil": r["weightedAverageShsOutDil"],
+                                        **{k: v * x for k, v in r.items()
+                                           if isinstance(v, float) and k != "weightedAverageShsOutDil"}})
+        out["balance-sheet-statement"].append({**b, **meta})
+        out["cash-flow-statement"].append({**meta, **{k: v * x for k, v in f.items() if isinstance(v, float)}})
+    return out
+
+
+def _quarter_ends(year, month, n=8):
+    """The last `n` calendar quarter ends up to the one in `month` of `year`, as [(year, month)], oldest first."""
+    last = year * 4 + month // 3 - 1
+    return [(q // 4, q % 4 * 3 + 3) for q in range(last - n + 1, last + 1)]
+
+
+def _media(c, own, content, gain):
+    """The company with a D&A line of its own (`own` x revenue) and the amortization of its programmes (`content` x
+    revenue), which FMP adds up to one D&A figure, and a one-time `gain` in the last fiscal year. Its own cash flow
+    statements keep the two lines apart."""
+    c = dict(c, inc=[dict(r) for r in c["inc"]], cf=[dict(f) for f in c["cf"]])
+    for r, f in zip(c["inc"], c["cf"]):
+        more = gain if r is c["inc"][-1] else 0.0
+        rate = r["incomeTaxExpense"] / r["incomeBeforeTax"]
+        pretax = r["incomeBeforeTax"] + more
+        r.update(incomeBeforeTax=pretax, incomeTaxExpense=pretax * rate, netIncome=pretax * (1 - rate),
+                 epsDiluted=pretax * (1 - rate) / r["weightedAverageShsOutDil"])
+        r["depreciationAndAmortization"] = f["depreciationAndAmortization"] = r["revenue"] * (own + content)
+        r["ebit"] = pretax + r["interestExpense"]     # as FMP computes the two: from pre-tax income
+        r["ebitda"] = r["ebit"] + r["depreciationAndAmortization"]
+    c["quarters"] = _interim(c["inc"], c["bs"], c["cf"], _quarter_ends(LAST_FY + 1, 3))
+
+    def as_reported(rows):
+        return [{"symbol": c["profile"]["symbol"], "fiscalYear": r["fiscalYear"], "period": r.get("period", "FY"),
+                 "reportedCurrency": "USD", "date": r["date"],
+                 "data": {"netincomeloss": r["netIncome"], "depreciationdepletionandamortization": r["revenue"] * own,
+                          "costofservicesamortizationofstreamingcontentassets": r["revenue"] * content}} for r in rows]
+    c["as_reported"] = {"annual": as_reported(c["inc"]), "quarter": as_reported(c["quarters"]["income-statement"])}
+    return c
+
+
+def _lagging(c):
+    """The company with eight quarters up to June 30 after the last fiscal year. FMP has no cash flow statement for
+    the newest one yet, and left the D&A of the one before at 0 in its income statement."""
+    q = _interim(c["inc"], c["bs"], c["cf"], _quarter_ends(LAST_FY + 1, 6))
+    q["cash-flow-statement"].pop()
+    q["income-statement"][-1]["depreciationAndAmortization"] = 0
+    q["income-statement"][-2]["depreciationAndAmortization"] = 0
+    q["balance-sheet-statement"][-1]["totalDebt"] *= 2     # the TTM must not take this one's
+    return dict(c, quarters=q)
 
 
 def _more_scenarios():
@@ -249,7 +299,8 @@ def _more_scenarios():
                     cash=[2e9] * 5, debt=[5e9] * 5, sbc_pct=0.01, fcf_ratio=[1.0] * 5, interest=[0.2e9] * 5,
                     eps_growth_est=[0.07, 0.07, 0.06], rev_growth_est=[0.05, 0.05, 0.05], multiple_now=15.0,
                     multiple_mid=16.0, sector="Basic Materials", industry="Industrial Materials")
-    half["quarters"] = _halves(half["inc"], half["bs"], half["cf"])
+    half["quarters"] = _interim(half["inc"], half["bs"], half["cf"],
+                                [(LAST_FY - 1, 12), (LAST_FY, 6), (LAST_FY, 12), (LAST_FY + 1, 6)])
     b = [1.0, 1.05, 1.10, 1.16, 1.21]
     lend = _company("LEND", revenue=[20e9 * x for x in b], gm=[1.0] * 5, om=[0.45] * 5, shares=[0.5e9] * 5,
                     cash=[60e9] * 5, debt=[80e9] * 5, sbc_pct=0.01, fcf_ratio=[1.0] * 5,
@@ -258,7 +309,20 @@ def _more_scenarios():
                     equity_ratio=0.10, asset_turn=15.0)
     for r in lend["inc"]:  # FMP's revenue of a bank: interest income (65%) plus other revenue
         r["interestIncome"] = r["revenue"] * 0.65
-    return {"ADRX": adrx, "HALF": half, "LEND": lend}
+        r["operatingIncome"] = r["ebit"] = r["incomeBeforeTax"]   # and its operating income is after interest expense
+        r["ebitda"] = r["ebit"] + r["depreciationAndAmortization"]
+    mdia = _media(_company(
+        "MDIA", revenue=[25e9 * x for x in (1.0, 1.1, 1.22, 1.38, 1.58)], gm=[0.42, 0.42, 0.43, 0.45, 0.47],
+        om=[0.19, 0.18, 0.21, 0.26, 0.29], shares=[4.5e9, 4.5e9, 4.4e9, 4.35e9, 4.3e9], cash=[8e9] * 5, debt=[15e9] * 5,
+        sbc_pct=0.01, fcf_ratio=[0.9] * 5, interest=[0.7e9] * 5, eps_growth_est=[0.18, 0.16, 0.15],
+        rev_growth_est=[0.13, 0.11, 0.10], multiple_now=26.0, multiple_mid=30.0, sector="Communication Services",
+        industry="Entertainment", adjusted=(1.0, 2.0)), own=0.01, content=0.36, gain=2.8e9)
+    lags = _lagging(_company(
+        "LAGS", revenue=[40e9 * x for x in g], gm=[0.45] * 5, om=[0.12] * 5, shares=[1.5e9] * 5, cash=[9e9] * 5,
+        debt=[10e9] * 5, sbc_pct=0.01, fcf_ratio=[1.0] * 5, interest=[0.3e9] * 5, eps_growth_est=[0.07, 0.07, 0.07],
+        rev_growth_est=[0.05, 0.05, 0.05], multiple_now=22.0, multiple_mid=25.0, sector="Consumer Cyclical",
+        industry="Apparel - Footwear & Accessories"))
+    return {"ADRX": adrx, "HALF": half, "LEND": lend, "MDIA": mdia, "LAGS": lags}
 
 
 def _fx_history():
@@ -274,6 +338,35 @@ FX = {"JPYUSD": JPYUSD}
 
 SCENARIOS = _scenarios()
 SCENARIOS.update(_more_scenarios())
+
+
+def _earnings(sym, c):
+    """FMP's earnings calendar, newest first: the day of each report and the EPS the company announced, on the basis
+    its analysts forecast (ADJE's is adjusted), an equal part of the fiscal year's for each quarter (HALF: half-year).
+    The next report, still to come, has no EPS yet."""
+    days = [(0, 4, 30), (0, 7, 30), (0, 10, 30), (1, 1, 30)] if sym != "HALF" else [(0, 8, 15), (1, 2, 20)]
+    eps = {int(r["fiscalYear"]): r["epsDiluted"] * c["announced_x"] for r in c["inc"]}
+    rows = []
+    for fy in range(LAST_FY - 4, LAST_FY + 2):
+        for later, month, day in days:
+            date = dt.date(fy + later, month, day)
+            known = fy <= LAST_FY or date <= TODAY
+            rows.append({"symbol": sym, "date": date.isoformat(), "epsEstimated": None, "revenueActual": None,
+                         "epsActual": eps.get(fy, eps[LAST_FY] * 1.05) / len(days) if known else None,
+                         "revenueEstimated": None, "lastUpdated": TODAY.isoformat()})
+            if not known:
+                return rows[::-1]
+    return rows[::-1]
+
+
+EARNINGS = {sym: _earnings(sym, c) for sym, c in SCENARIOS.items()}
+
+# FMP's list of QUAL's peers, in alphabetical order as FMP gives it: a listing in Seoul and one in Shenzhen (no data
+# on the plan), another share class of QUAL and three US companies
+PEERS = {"QUAL": [("000660.KS", "Seoul Chips"), ("300750.SZ", "Shenzhen Cells"), ("ADJE", "ADJE Test Corp"),
+                  ("EXCH", "EXCH Test Corp"), ("QUALP", "QUAL Test Corp"), ("UTIL", "UTIL Test Corp")]}
+# FMP's company screener: the companies of QUAL's industry
+SCREENER = {"Software - Application": ["ADJE", "QUAL", "NOPE", "QTRS", "TRAP"]}
 
 
 def _between(rows, params):
@@ -359,8 +452,19 @@ def answer(endpoint, params):
             return list(reversed(c["quarters"][endpoint][-int(params.get("limit", 4)):]))
         rows = {"income-statement": c["inc"], "balance-sheet-statement": c["bs"], "cash-flow-statement": c["cf"]}[endpoint]
         return list(reversed(rows[-int(params.get("limit", 5)):]))
+    if endpoint == "cash-flow-statement-as-reported" and c and "as_reported" in c:
+        return list(reversed(c["as_reported"][period][-int(params.get("limit", 5)):]))
     if endpoint == "analyst-estimates" and c:
         return list(reversed(c["est"]))
+    if endpoint == "earnings" and c:
+        return EARNINGS[sym][:int(params.get("limit", 100))]
+    if endpoint == "stock-peers" and sym in PEERS:
+        return [{"symbol": s, "companyName": name, "price": 1.0, "mktCap": 1e9} for s, name in PEERS[sym]]
+    if endpoint == "company-screener":
+        rows = [(s, (SCENARIOS.get(s) or {"profile": {"marketCap": 5e11}})["profile"]["marketCap"])
+                for s in SCREENER.get(params.get("industry"), [])]
+        return [{"symbol": s, "companyName": f"{s} Test Corp", "marketCap": m, "industry": params["industry"]}
+                for s, m in rows if params["marketCapMoreThan"] < m < params["marketCapLowerThan"]]
     if endpoint == "price-target-consensus" and c:
         return [c["target"]]
     if endpoint == "quote" and c:

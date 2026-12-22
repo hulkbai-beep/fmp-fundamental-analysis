@@ -522,6 +522,10 @@ function drawRange(el, w) {
 const tile = (label, [value, note]) => `<div class="stat"><div class="k">${esc(label)}</div>` +
   `<div class="v">${esc(value)}</div>${note ? `<div class="n">${esc(note)}</div>` : ""}</div>`;
 
+// Items outside operating income of more than this share of the pre-tax profit: the P/E tile also gives the P/E on
+// operating profit, and the report says why (NON_OPERATING_SHARE in scripts/facts_report.py)
+const NON_OPERATING_SHARE = 0.15;
+
 function tiles(d, pr) {
   const c = d.company || {}, now = d.valuation?.now || {}, fw = d.valuation?.forward || {}, m = d.models || {};
   const nm = new Set(c.not_meaningful || []), basis = d.periods?.valuation_basis || "";
@@ -529,7 +533,10 @@ function tiles(d, pr) {
   const kind = ["n/a", c.captive_finance && (c.kind || "general") === "general" ? t("na_captive") : t("na_kind")];
   const noFx = d.data_quality?.currency_mismatch && d.method_version !== "2.0.0" ? ["n/a", t("na_no_fx")] : null;
   // today's multiples and yields use the valuation basis period (the TTM, else the latest fiscal year)
-  const pe = nm.has("pe") ? kind : noFx || (now.pe != null ? [mult(now.pe), basis]
+  const share = d.ttm ? d.ttm.non_operating_share : last(d.metrics?.non_operating_share);
+  const peOp = now.pe_operating != null && Math.abs(share ?? 0) > NON_OPERATING_SHARE
+    ? ` · ${t("s_pe_op", mult(now.pe_operating))}` : "";
+  const pe = nm.has("pe") ? kind : noFx || (now.pe != null ? [mult(now.pe), basis + peOp]
     : ["n/a", now.earnings_yield != null && now.earnings_yield <= 0 ? t("na_loss") : ""]);
   const ev = nm.has("ev_ebitda") ? kind : noFx || [mult(now.ev_ebitda), now.ev_ebitda != null ? basis : ""];
   const fcf = nm.has("fcf") ? kind : noFx || [pct(now.fcf_yield), now.fcf_yield != null ? basis : ""];
@@ -545,7 +552,7 @@ function tiles(d, pr) {
     || (fw.pe_ntm == null ? ["n/a", t("na_ntm_eps")]
       : [mult(fw.pe_ntm), w == null ? "" : `${w}% FY${fys[0]} + ${100 - w}% FY${fys[1]}`]);
   const dcf = m.dcf || {}, vps = dcf.value_per_share;
-  const dcfNote = { fcf_not_positive: t("na_dcf_fcf"), invalid_inputs: t("na_dcf_inputs"),
+  const dcfNote = { fcf_not_positive: t("na_dcf_fcf"), fcf_missing: t("na_dcf_nofcf"), invalid_inputs: t("na_dcf_inputs"),
     skipped_financial: t("na_dcf_financial"), skipped_captive_finance: t("na_captive"),
     no_fx_rate: t("na_no_fx") }[dcf.status] || "";
   // the DCF value per share is in the statements' currency

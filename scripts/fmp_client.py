@@ -7,7 +7,8 @@ Minimal client for the Financial Modeling Prep (FMP) *stable* API.
   certificate verification on.
 - The API key is read from the FMP_API_KEY environment variable. It never appears
   in cache files or printed output.
-- Responses are cached on disk (fundamentals change quarterly, prices daily; the live quote for a minute).
+- Responses are cached on disk (fundamentals change quarterly, prices daily; the live quote for a minute). Once a
+  company has reported, statements that do not hold the new period yet are asked for again after a few hours.
 - Endpoints that your plan does not include raise RestrictedEndpoint
   (or return None via try_get) instead of crashing an analysis.
 
@@ -28,6 +29,7 @@ CLI:
 """
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import json
 import os
@@ -56,11 +58,13 @@ TTL_BY_ENDPOINT = {
     "historical-price-eod/light": DAY // 2,
     "historical-price-eod/full": DAY // 2,
     "price-target-consensus": DAY,
-    "analyst-estimates": 3 * DAY,
+    "analyst-estimates": DAY,
     "stock-peers": 7 * DAY,
+    "company-screener": 7 * DAY,
     "income-statement": 7 * DAY,
     "balance-sheet-statement": 7 * DAY,
     "cash-flow-statement": 7 * DAY,
+    "cash-flow-statement-as-reported": 7 * DAY,
     "key-metrics": 7 * DAY,
     "ratios": 7 * DAY,
     "financial-growth": 7 * DAY,
@@ -76,6 +80,8 @@ TTL_BY_ENDPOINT = {
     "historical-industry-performance": DAY // 2,
 }
 DEFAULT_TTL = DAY
+# A cached answer known to lack a period the company has already reported is good for this long only.
+LAGGING_TTL = 6 * 3600
 
 # Phrases FMP uses when a plan does not cover an endpoint, symbol or parameter.
 RESTRICTED_MARKERS = (
@@ -124,6 +130,21 @@ def _is_cert_error(exc):
     reason = getattr(exc, "reason", exc)
     return isinstance(reason, (ssl.SSLCertVerificationError, ssl.CertificateError)) or \
         "CERTIFICATE_VERIFY_FAILED" in str(reason)
+
+
+# Days between a period's end and the report on it: a quarter is reported 10 to 90 days after it ends, so a report
+# more than 95 days after the newest quarter FMP gives is about a later one; for fiscal years, more than 370.
+REPORT_AFTER = {"annual": 370, "quarter": 95}
+
+
+def period_missing(rows, period, reported):
+    """True when the newest of `rows` (statements, or None) cannot be the period the company reported on the day
+    `reported` (YYYY-MM-DD): FMP had not added that period yet when it gave them."""
+    try:
+        newest = max(dt.date.fromisoformat(str(r["date"])[:10]) for r in rows)
+        return (dt.date.fromisoformat(str(reported)[:10]) - newest).days > REPORT_AFTER[period]
+    except (KeyError, TypeError, ValueError):
+        return False
 
 
 class FMPClient:
@@ -247,18 +268,21 @@ class FMPClient:
         raise last_err or FMPError(f"{endpoint}: failed after retries")
 
     # ------------------------------------------------------------------ public
-    def get(self, endpoint, ttl=None, **params):
-        """GET a stable endpoint, e.g. get('income-statement', symbol='AAPL', limit=5)."""
+    def get(self, endpoint, ttl=None, lags=None, **params):
+        """GET a stable endpoint, e.g. get('income-statement', symbol='AAPL', limit=5). lags: a test of the cached
+        answer; one it is true for (it lacks something FMP should have by now) is kept for LAGGING_TTL at most."""
         endpoint = endpoint.strip("/")
         params = {k: v for k, v in params.items() if v is not None}
         ttl = TTL_BY_ENDPOINT.get(endpoint, DEFAULT_TTL) if ttl is None else ttl
         path = self._cache_path(endpoint, params)
         if self.use_cache and not self.refresh and path.exists():
-            if time.time() - path.stat().st_mtime < ttl:
+            age = time.time() - path.stat().st_mtime
+            if age < ttl:
                 try:
                     data = json.loads(path.read_text(encoding="utf-8"))
-                    self._count("cache_hits")
-                    return data
+                    if not (lags and age >= LAGGING_TTL and lags(data)):
+                        self._count("cache_hits")
+                        return data
                 except (OSError, ValueError):
                     pass
         data = self._fetch(endpoint, params)
@@ -284,7 +308,7 @@ class FMPClient:
             raise
         except RestrictedEndpoint:
             extra = ", ".join(f"{k}={v}" for k, v in params.items()
-                              if k not in ("symbol", "page", "from", "to"))
+                              if k not in ("symbol", "page", "from", "to", "ttl", "lags"))
             label = f"{endpoint} ({extra})" if extra else endpoint
             with self._lock:
                 if label not in self.restricted:
@@ -310,20 +334,26 @@ class FMPClient:
             return data[0] if data else None
         return data or None
 
-    def statements(self, kind, symbol, period="annual", limit=5, optional=False):
+    def statements(self, kind, symbol, period="annual", limit=5, optional=False, reported=None):
         """kind: 'income-statement' | 'balance-sheet-statement' | 'cash-flow-statement'.
         Returns rows sorted oldest -> newest. Falls back to limit=5 if a longer
-        history is restricted by the plan."""
+        history is restricted by the plan. reported: the day of the company's latest earnings report; a cached
+        answer that does not reach the period reported that day is asked for again (see period_missing)."""
         getter = self.try_get if optional else self.get
+        ask = {"symbol": symbol, "period": period}
+        if reported:
+            ask["lags"] = lambda rows: period_missing(rows, period, reported)
         try:
-            rows = getter(kind, symbol=symbol, period=period, limit=limit)
+            rows = getter(kind, **ask, limit=limit)
         except RestrictedEndpoint:
             if limit > 5:
-                rows = getter(kind, symbol=symbol, period=period, limit=5)
+                rows = getter(kind, **ask, limit=5)
             else:
                 raise
         if rows is None and optional and limit > 5:
-            rows = self.try_get(kind, symbol=symbol, period=period, limit=5)
+            rows = self.try_get(kind, **ask, limit=5)
+            # one note at most: none when the shorter history came, else the first request's
+            self.unrestrict(f"{kind} (period={period}, limit={5 if rows is None else limit})")
         if not isinstance(rows, list):
             return [] if rows is None else [rows]
         return sorted(rows, key=lambda r: str(r.get("date", "")))
@@ -365,9 +395,11 @@ PROBES = [
     ("income-statement", {"period": "quarter", "limit": 4}),
     ("balance-sheet-statement", {"period": "annual", "limit": 5}),
     ("cash-flow-statement", {"period": "annual", "limit": 5}),
+    ("cash-flow-statement-as-reported", {"period": "annual", "limit": 5}),
     ("historical-price-eod/light", {}),
     ("stock-peers", {}),
     ("analyst-estimates", {"period": "annual", "page": 0, "limit": 10}),
+    ("earnings", {"limit": 40}),
 ]
 
 
