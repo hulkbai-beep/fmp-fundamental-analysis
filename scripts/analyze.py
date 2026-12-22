@@ -24,7 +24,9 @@ Options:
                      premium, kept within 7-13%; 0.09 if rates data is unavailable)
   --terminal G       DCF terminal growth (default 0.025)
   --growth G         DCF growth for years 1-5 (default: historical revenue CAGR, clamped 0-15%)
-  --fcf-base MODE    latest | avg3   starting FCF for the DCF (default latest)
+  --fcf-base MODE    the DCF's starting cash flow: usual = the latest period's with capex at its average share of
+                     revenue (default), latest = the same with that period's own capex, avg3 = the average of the
+                     last 3 fiscal years
   --no-ttm           skip trailing-twelve-month data and the last quarters (saves 3 API calls)
   --macro            add the rates & macro backdrop (Treasury curve, Fed funds, CPI, jobs, key releases,
                      and the stock's returns against its industry, sector and the S&P 500)
@@ -99,6 +101,12 @@ MEDIA_INDUSTRIES = ("entertainment", "broadcasting")
 CONTENT_MIN_DA = 0.05    # D&A / revenue from which a media company's own cash flow statement is looked at
 CONTENT_TOLERANCE = 0.2  # its D&A and content amortization must add up to FMP's D&A within this
 CONTENT_LINES = ("content", "program", "film", "broadcastrights", "licensedcopyright")
+# The DCF. Interest income counts as interest up to this much above the 10-year Treasury yield on the cash and long-term
+# investments: FMP also puts paper gains, one-time fees and other finance income there (Alibaba, Netflix, Novo Nordisk).
+INTEREST_INCOME_SPREAD = 0.01
+USUAL_TREASURY_YIELD = 0.04  # stands in for the 10-year yield without Treasury data
+LEASE_SHEET_DAYS = 400  # a company's own balance sheet at most this old tells its operating leases
+MAX_DILUTION = 1.5  # diluted shares above this many times today's count are on another basis (an ADR ratio, a split)
 # Line items a company never reports as exactly 0 when it reports them in other years: FMP fills a field it could
 # not read with 0, so such a 0 is treated as missing (data_quality.suspect_zeros lists them).
 SUSPECT_ZERO_FIELDS = ("revenue", "net_income", "eps", "shares", "ocf", "total_assets", "total_liabilities", "equity",
@@ -261,8 +269,11 @@ def extract(inc, bs, cf):
         "equity": num(bs, "totalStockholdersEquity", "totalEquity"),
         "debt": debt,
         "long_term_debt": num(bs, "longTermDebt"),
+        "leases": num(bs, "capitalLeaseObligations"),   # finance and operating leases, part of the debt
+        "long_term_investments": num(bs, "longTermInvestments"),
         "retained_earnings": num(bs, "retainedEarnings"),
         "minority_interest": num(bs, "minorityInterest") or 0.0,
+        "preferred_stock": num(bs, "preferredStock") or 0.0,
         "goodwill_intangibles": num(bs, "goodwillAndIntangibleAssets"),
         "ocf": ocf,
         "capex": capex,
@@ -628,8 +639,9 @@ MONEY_FIELDS = ("revenue", "revenue_net", "revenue_reported", "gross_profit", "o
                 "content_amortization", "ebitda", "ebit", "ebitda_fmp", "ebit_fmp", "net_income", "discontinued", "eps",
                 "interest_expense", "interest_income", "pretax_income", "tax", "rnd", "cash", "current_assets",
                 "current_liabilities", "inventory", "net_receivables", "total_assets", "total_liabilities", "equity",
-                "debt", "long_term_debt", "retained_earnings", "minority_interest", "goodwill_intangibles", "ocf",
-                "capex", "fcf", "sbc", "buybacks", "dividends", "stock_issued")
+                "debt", "long_term_debt", "leases", "operating_leases", "long_term_investments", "retained_earnings",
+                "minority_interest", "preferred_stock", "goodwill_intangibles", "ocf", "capex", "fcf", "sbc",
+                "buybacks", "dividends", "stock_issued")
 
 
 def convert_periods(periods, frm, rate, to):
@@ -890,7 +902,47 @@ def reverse_dcf(fcf0, gt, r, net_debt, minority, shares, price):
     return (lo + hi) / 2, None
 
 
-def run_dcf(years, basis, cur, args, rev_cagr, sector_kind, r, r_source, captive=False, fx_ok=True):
+def operating_leases(y, reported):
+    """The operating leases in FMP's debt at the end of period `y`: their rent is already out of the free cash flow, so
+    the DCF leaves them out of net debt. FMP gives them in one figure with the finance leases (Microsoft: 98.5B, of
+    which 27.5B are operating leases); `reported`, the company's own balance sheets with the XBRL tags in lower case,
+    tells them apart. The newest one up to y's end counts (FMP can date the two a few days apart: Fubo, Costco), as a
+    filing can come in days after FMP's statement and foreign companies file one a year. Where it gives no liability
+    (Amazon) the right-of-use asset stands in. IFRS knows no operating leases for a tenant."""
+    end = _iso(y["date"])
+    sheets = [r for r in reported or [] if end and _iso(r.get("date"))
+              and -10 <= (end - _iso(r["date"])).days <= LEASE_SHEET_DAYS]
+    if not y["leases"] or not sheets:
+        return 0.0
+    data = max(sheets, key=lambda r: str(r["date"])).get("data")
+    current, long_term, total, asset = (num(data, f"operatinglease{k}") or 0.0 for k in
+                                        ("liabilitycurrent", "liabilitynoncurrent", "liability", "rightofuseasset"))
+    return clamp(max(current + long_term, total) or asset, 0.0, y["leases"])
+
+
+def starting_cash_flow(y, treasury_10y, capex_pct=None):
+    """What one period gives the DCF to start from, as steps that add up to it; None without a free cash flow.
+    capex: the period's capex at `capex_pct` of revenue instead (its average over the years the growth rate is taken
+    from, so that a peak in capex does not last for ever). sbc: stock-based compensation, a cost free cash flow leaves
+    out. interest: what was paid less what was earned, after tax. Free cash flow is after it and net debt, which stands
+    for it, comes off the value, so it would count twice."""
+    if y["fcf"] is None:
+        return None
+    limit = ((treasury_10y if treasury_10y is not None else USUAL_TREASURY_YIELD) + INTEREST_INCOME_SPREAD) \
+        * ((y["cash"] or 0.0) + (y["long_term_investments"] or 0.0))
+    paid, earned = max(y["interest_expense"] or 0.0, 0.0), clamp(y["interest_income"] or 0.0, 0.0, max(limit, 0.0))
+    return {"reported": y["fcf"],
+            "capex": (y["capex_pct"] - capex_pct) * y["revenue"] if None not in (y["capex_pct"], capex_pct) else 0.0,
+            "sbc": 0.0 - (y["sbc"] or 0.0),
+            "interest": (paid - earned) * (1 - y["tax_rate"])}
+
+
+def run_dcf(years, basis, cur, args, rev_cagr, sector_kind, r, r_source, treasury_10y=None, captive=False, fx_ok=True):
+    """The DCF, or {"skipped": why not}. It starts from starting_cash_flow of the valuation period: with capex at its
+    average share of revenue over the fiscal years shown (--fcf-base usual; at_current_capex then has the value with the
+    period's own capex beside it), as it was (latest), or as the average of the last three fiscal years (avg3). From the
+    discounted cash flows come off the debt without the operating leases, less cash, the minority interests and the
+    preferred stock, over the larger of today's share count and the latest diluted one."""
     if sector_kind == "financial":
         return {"skipped": "Financial-sector company: FCF-based DCF is not meaningful (use P/B, ROE, P/E)."}
     if captive:
@@ -899,18 +951,17 @@ def run_dcf(years, basis, cur, args, rev_cagr, sector_kind, r, r_source, captive
     if not fx_ok:
         return {"skipped": "Statements and price are in different currencies and FMP has no exchange rate, so no "
                            "DCF is computed."}
-    if args.fcf_base == "avg3":
-        fcf0 = mean([y["fcf"] for y in years[-3:]])
-        base_label = "average FCF of last 3 fiscal years"
-    else:
-        fcf0 = basis["fcf"]
-        base_label = f"{basis['label']} FCF"
-    if fcf0 is None:
-        return {"skipped": f"Starting FCF ({base_label}) is not available; DCF not applicable."}
-    if fcf0 <= 0:
-        return {"skipped": f"Starting FCF ({base_label}) is not positive; DCF not applicable."}
+    average = mean([y["capex_pct"] for y in years]) if args.fcf_base == "usual" else None
+    flows = [starting_cash_flow(y, treasury_10y, average) for y in (years[-3:] if args.fcf_base == "avg3" else [basis])]
+    flows = [f for f in flows if f]
+    if not flows:
+        return {"skipped": "Starting FCF is not available; DCF not applicable."}
+    flow = {k: mean([f[k] for f in flows]) for k in flows[0]}
+    fcf0 = sum(flow.values())
     price, mcap = cur["price"], cur["market_cap"]
     shares = div(mcap, price) or basis["shares"]
+    if shares and 1 < (basis["shares"] or 0) / shares <= MAX_DILUTION:
+        shares = basis["shares"]
     if args.growth is not None:
         g1, g_src = args.growth, "user input"
     elif rev_cagr is not None:
@@ -918,26 +969,44 @@ def run_dcf(years, basis, cur, args, rev_cagr, sector_kind, r, r_source, captive
     else:
         g1, g_src = 0.05, "default (no usable revenue history)"
     gt = args.terminal
-    nd, mi = basis["net_debt"], basis["minority_interest"]
-    base = dcf_value(fcf0, g1, gt, r, nd, mi, shares)
+    leases, preferred, mi = basis["operating_leases"], basis["preferred_stock"], basis["minority_interest"]
+    nd = basis["net_debt"] - leases if basis["net_debt"] is not None else None
+
+    def value(start, g=g1, rate=r):
+        return (dcf_value(start, g, gt, rate, nd, mi + preferred, shares) or {}).get("per_share")
+
+    def implied_growth(start):
+        return reverse_dcf(start, gt, r, nd, mi + preferred, shares, price)
+    out = {"fcf_start_basis": {"usual": "usual_capex", "latest": "valuation_basis", "avg3": "average_3y"}[args.fcf_base],
+           "cash_flow": dict(flow, capex_pct=None, capex_pct_average=None), "at_current_capex": None}
+    if average is not None:
+        now = fcf0 - flow["capex"]
+        out["cash_flow"].update(capex_pct=basis["capex_pct"], capex_pct_average=average)
+        out["at_current_capex"] = {"fcf_start": now, "value_per_share": value(now),
+                                   "implied_growth_1_5": implied_growth(now)[0]}
+    if fcf0 <= 0:
+        return dict(out, skipped="Starting FCF is not positive; DCF not applicable.")
+    base = dcf_value(fcf0, g1, gt, r, nd, mi + preferred, shares)
     if base is None:
         return {"skipped": "DCF inputs invalid (discount rate must exceed terminal growth)."}
     rs = [round(r + d, 4) for d in (-0.02, -0.01, 0, 0.01, 0.02) if r + d > gt + 0.005]
     gs = [g1 + d for d in (-0.04, -0.02, 0, 0.02, 0.04)]  # unrounded, so the centre cell equals the base case
-    grid = [[(dcf_value(fcf0, g, gt, rr, nd, mi, shares) or {}).get("per_share") for g in gs] for rr in rs]
+    grid = [[value(fcf0, g, rr) for g in gs] for rr in rs]
     inner = [v for i, row in enumerate(grid) for j, v in enumerate(row)
              if v is not None and abs(rs[i] - r) <= 0.0101 and abs(gs[j] - g1) <= 0.0201]
-    implied, implied_note = reverse_dcf(fcf0, gt, r, nd, mi, shares, price)
-    return {
-        "fcf_start": fcf0, "fcf_start_basis": base_label,
-        "growth_1_5": g1, "growth_source": g_src, "terminal_growth": gt, "discount_rate": r,
+    implied, implied_note = implied_growth(fcf0)
+    out.update({
+        "fcf_start": fcf0, "growth_1_5": g1, "growth_source": g_src, "terminal_growth": gt, "discount_rate": r,
         "discount_source": r_source,
         "net_debt": nd, "shares": shares,
+        "bridge": {"operating_leases": leases, "minority_interest": mi, "preferred_stock": preferred,
+                   "long_term_investments": basis["long_term_investments"]},
         "value_per_share": base["per_share"], "terminal_value_share": base["tv_share"],
         "range_low": min(inner) if inner else None, "range_high": max(inner) if inner else None,
         "grid_rates": rs, "grid_growths": gs, "grid": grid,
         "implied_growth": implied, "implied_growth_note": implied_note,
-    }
+    })
+    return out
 
 
 # ============================================================ peers & analysts
@@ -1445,6 +1514,8 @@ def analyze(args, page=False):
             submit(st, "balance-sheet-statement", "quarter", 8, optional=True))
         f_seg = [submit(st, f"revenue-{by}-segmentation", "annual", 5, optional=True)
                  for by in ("product", "geographic")]
+        # the last five quarters' ends: the fiscal year's end is among them
+        f_own_bs = submit(client.try_get, "balance-sheet-statement-as-reported", symbol=sym, period="quarter", limit=5)
         f_sec = submit(client.try_get, "sec-filings-search/symbol", symbol=sym, page=0, limit=500,
                        **{"from": (today - dt.timedelta(days=FILINGS_DAYS)).isoformat(), "to": today.isoformat()})
         f_est = submit(fetch_estimates, client, sym)
@@ -1493,6 +1564,8 @@ def analyze(args, page=False):
                 inc, qi = split_content(inc, cf, own, share), split_content(qi, qc, own_q, share)
         years = build_years(inc, bs, cf)
         ttm = build_ttm(qi, qc, qb, years)
+        latest = ttm or years[-1]   # its leases before a conversion: the two statements are in one currency
+        latest["operating_leases"] = operating_leases(latest, f_own_bs.result())
         if not is_media(profile):
             borrow_depreciation(years, ttm)
         awaited = cash_flow_awaited((inc, cf), (qi, qc))
@@ -1615,8 +1688,8 @@ def analyze(args, page=False):
         "filings": L.filing_links(f_sec.result(), last_report(announced, today), profile.get("cik")),
         "valuation_history": hist, "history_compare": hist_cmp,
         "piotroski": piotroski(years), "altman": altman(years[-1], mcap if fx_ok else None),
-        "dcf": run_dcf(years, basis, current, args, cg["revenue"], sector_kind, rate, rate_src, captive=captive,
-                       fx_ok=fx_ok),
+        "dcf": run_dcf(years, basis, current, args, cg["revenue"], sector_kind, rate, rate_src,
+                       treasury_10y=(capm or {}).get("rf"), captive=captive, fx_ok=fx_ok),
         "analyst": analyst,
         "forward_bands": forward_bands(years, basis, series_val, analyst, price, today, div(mcap, price),
                                        sector_kind=sector_kind, ev_meaningful=not captive, fx_ok=fx_ok,
@@ -1676,7 +1749,7 @@ def parse_args(argv):
     ap.add_argument("--discount", type=float, default=None)
     ap.add_argument("--terminal", type=float, default=0.025)
     ap.add_argument("--growth", type=float, default=None)
-    ap.add_argument("--fcf-base", choices=("latest", "avg3"), default="latest")
+    ap.add_argument("--fcf-base", choices=("usual", "latest", "avg3"), default="usual")
     ap.add_argument("--no-ttm", action="store_true")
     ap.add_argument("--macro", action="store_true")
     ap.add_argument("--no-market", action="store_true")

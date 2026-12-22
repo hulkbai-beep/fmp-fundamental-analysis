@@ -370,7 +370,7 @@ class Content(unittest.TestCase):
 
         n = {name: calls("QTRS", "--peers", "none", *argv) for name, argv in (
             ("none", []), ("no-ttm", ["--no-ttm"]), ("no-market", ["--no-market"]), ("macro", ["--macro"]))}
-        self.assertEqual(list(n.values()), [18, 15, 14, 29])
+        self.assertEqual(list(n.values()), [19, 16, 15, 30])
         self.assertEqual(calls("QTRS", "--peers", "TRAP,UTIL") - n["none"], 10)
         finding = ("stock-peers", "company-screener")
         self.assertEqual([calls("QUAL", "--max-peers", str(k), only=finding) for k in (2, 5)], [1, 2])
@@ -409,7 +409,10 @@ class Content(unittest.TestCase):
         low, high = (f"{v * 100:.0f}" for v in A.USUAL_TAX_RATES)
         for part in (f"more than {share} of the pre-tax profit", f"within {eps} of the analysts' figure",
                      f"more than {ebitda} off the company's",
-                     f"{A.STANDARD_TAX_RATE:.0%} is used instead when the rate is outside {low}-{high}%"):
+                     f"{A.STANDARD_TAX_RATE:.0%} is used instead when the rate is outside {low}-{high}%",
+                     f"the 10-year Treasury yield + {A.INTEREST_INCOME_SPREAD * 100:.0f} point on cash and long-term "
+                     f"investments ({A.USUAL_TREASURY_YIELD:.0%} + 1 point without Treasury data)",
+                     f"at most {A.LEASE_SHEET_DAYS} days before it", f"more than {A.MAX_DILUTION} times today's count"):
             self.assertIn(part, metrics)
         for part in (f"more than {share} of the pre-tax profit", f"more than {ebitda} apart"):
             self.assertIn(part, skill)

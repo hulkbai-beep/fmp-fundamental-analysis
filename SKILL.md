@@ -92,14 +92,15 @@ This is for the user's own browsing; when you analyse a stock, still run `script
    ```
    python scripts/analyze.py TICKER
    ```
-   stdout is the report alone; notes go to stderr. Without peers it makes 18 API calls (29 with `--macro`). Options:
+   stdout is the report alone; notes go to stderr. Without peers it makes 19 API calls (30 with `--macro`). Options:
    | Option | When to use |
    |---|---|
    | `--peers MSFT,GOOGL` | User names companies to compare, or auto-peers are unavailable/poor (5 API calls per peer) |
    | `--peers none` | Skip peers to save time/API calls |
    | `--max-peers 5` | Fewer or more automatic peers (default 5): FMP's list without foreign listings, topped up with US-listed companies of the same industry and a similar size |
    | `--years 5` | Fiscal years in the main tables (default 5); the long record under them goes back ten years on its own |
-   | `--fcf-base avg3` | Cyclical business or a lumpy latest year |
+   | `--fcf-base latest` | The DCF from the latest period's own capex; by default (`usual`) capex is at its average share of revenue over the years shown |
+   | `--fcf-base avg3` | The DCF from the average of the last 3 fiscal years: a cyclical business or a lumpy latest year |
    | `--growth 0.06` | Historical revenue CAGR is a poor guide (recent acquisition, slowdown, guidance) |
    | `--terminal 0.025` | Another DCF terminal growth (default 2.5%) |
    | `--discount 0.10` | Override the default rate-linked discount rate (see step 4) |
@@ -123,9 +124,11 @@ This is for the user's own browsing; when you analyse a stock, still run `script
    Treasury yield + the company's beta x FMP's US equity risk premium, kept within 7-13%
    (the DCF table prints the inputs and the Treasury date; it falls back to a fixed 9% when the
    rates data is unavailable). Override with `--discount` when beta misstates the risk (a beta near 0 or above 2, heavy leverage, a
-   recent IPO, a business in transition) and say why. If the default growth or starting FCF is
+   recent IPO, a business in transition) and say why. If the default growth or starting cash flow is
    unreasonable for this business, re-run with explicit `--growth` / `--fcf-base` and say which
    assumptions you changed and why. Two runs with clearly stated assumptions beat one opaque run.
+   When capex is far from its average share of revenue (the AI build-out), always give both results, the base case and
+   the one "at the capex of the TTM", and say that the figures do not tell which level will last.
 5. **Present the facts** using the rules below. For formulas, how each figure is built and where a measure
    misleads, read `references/metrics.md` (read it at least once per conversation before writing the
    first report).
@@ -193,11 +196,14 @@ The report (`scripts/facts_report.py` renders it from the fa-2.0 document) has t
   fail; Altman Z and Z'' with their zones and the published cut-offs, and a note when Altman is not meaningful for
   the company type. The zones (safe / grey / distress) are Altman's published bands: quote them as the model's
   zones. Piotroski counts year-on-year changes, so a company whose levels hold steady fails the "improved" tests.
-- **9. DCF**: every input (starting FCF and its basis, growth for years 1-5 and its source, the fade to terminal
-  growth, the discount rate and how it was set, net debt, shares), the base-case value per share, the range
-  (discount rate +/-1pt, growth +/-2pt), the terminal value's share of the total, the 5x5 sensitivity grid and the
-  reverse DCF's implied FCF growth (or why there is none); or the reason there is no DCF (a financial company, FCF
-  not positive, invalid inputs). The value is the model's output for those inputs: do not call it a fair value or
+- **9. DCF**: every input: the steps from the free cash flow to the starting cash flow (capex at its average share of
+  revenue, stock compensation off, net interest after tax back in because net debt stands for it), growth for years 1-5
+  and its source, the fade to terminal growth, the discount rate and how it was set, net debt without the operating
+  leases, minority interests, preferred stock, shares, and the long-term investments that are not counted. Then the
+  base-case value per share, the range (discount rate +/-1pt, growth +/-2pt), the terminal value's share of the total,
+  the value at the period's own capex, the 5x5 sensitivity grid and the reverse DCF's implied cash flow growth (or why
+  there is none); or the reason there is no DCF (a financial company, a starting cash flow that is not positive, invalid
+  inputs). The value is the model's output for those inputs: do not call it a fair value or
   a target, and do not work out its gap to the price.
 - **10. Analyst consensus**: per fiscal year the average EPS (low-high), the forward P/E on that year's EPS, revenue
   and its growth, EBITDA and the number of analysts (a year that has ended but is not reported yet is marked);
@@ -236,7 +242,7 @@ The report (`scripts/facts_report.py` renders it from the fa-2.0 document) has t
   ratio); mortgage REITs count as financial companies; real-estate developers and services firms are analysed like
   other companies, not as REITs.
 - **Earnings and cash.** Show the gap between reported and cash earnings with the figures: FCF / net income by
-  year, stock comp % revenue (a cost FCF does not deduct), capex % revenue and the share count change.
+  year, stock comp % revenue (a cost FCF does not deduct and the DCF does), capex % revenue and the share count change.
 - **Items outside operating income.** When the report has the Non-operating items note, never quote the P/E alone: give
   the P/E on operating profit beside it, and how much of the pre-tax profit the items were. The same items are in net
   income, EPS and ROE, and a cash one (a termination fee) also in the free cash flow and the DCF's starting point: say
@@ -250,9 +256,10 @@ The report (`scripts/facts_report.py` renders it from the fa-2.0 document) has t
   notes of the 10-K and 10-Q") or say that you have not. A ten-year CAGR and the main table's can differ a lot: give
   each with its years.
 - **Valuation facts belong together.** The multiples against their own history and the group; the forward P/E on
-  next-12-month EPS and its percentile in the 3-year distribution; the DCF value and range with every input; and
-  the reverse DCF beside the record: "the price implies about X% FCF growth a year for 5 years; revenue grew Y% a
-  year over FY..-FY..; analysts expect Z% for FY..". Keep each figure with its assumptions.
+  next-12-month EPS and its percentile in the 3-year distribution; the DCF value and range with every input, and the
+  value at the period's own capex; and the reverse DCF beside the record: "the price implies about X% cash flow growth
+  a year for 5 years; revenue grew Y% a year over FY..-FY..; analysts expect Z% for FY..". Keep each figure with its
+  assumptions.
 - **Industry and sector.** Give both the company's premium to its industry and sector and where those groups' P/E
   sits in their own history (the percentile). Say it is FMP's aggregate for one exchange, not an index.
 - **Rates and macro are context, not timing.** Use them to explain sensitivity (long-duration

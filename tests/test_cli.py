@@ -6,7 +6,7 @@ Offline tests of the command line (scripts/analyze.py and the scripts/facts.py c
 
 v2.0 writes one document, fa-2.0: --json, --facts and the deprecated --contract all write it, stdout is the
 report alone (facts_report.py, tested in test_facts_report.py) and notes go to stderr. Without peers and
---macro an analysis makes 18 API calls; --macro also fetches the returns and the Treasury curve 3M and 1Y ago
+--macro an analysis makes 19 API calls; --macro also fetches the returns and the Treasury curve 3M and 1Y ago
 for its section. The page gets the same document and report, and beside them its price chart's daily bars (one
 more API call, made only for the page) and its price ranges (ui/price_range.py, tested in test_price_range.py).
 """
@@ -38,7 +38,8 @@ from test_facts import SAVED, text, validate, without_added  # noqa: E402
 REPORT = "# QUAL - the report as report.render() returns it"
 # of QTRS, whose quarterly statements are in the plan like its annual ones
 DEFAULT_CALLS = {"profile": 1, "quote": 1, "income-statement": 2, "balance-sheet-statement": 2,
-                 "cash-flow-statement": 2, "revenue-product-segmentation": 1, "revenue-geographic-segmentation": 1,
+                 "balance-sheet-statement-as-reported": 1, "cash-flow-statement": 2,
+                 "revenue-product-segmentation": 1, "revenue-geographic-segmentation": 1,
                  "sec-filings-search/symbol": 1, "analyst-estimates": 1, "earnings": 1, "historical-price-eod/light": 1,
                  "treasury-rates": 1, "market-risk-premium": 1, "historical-sector-pe": 1, "historical-industry-pe": 1}
 MACRO_CALLS = dict(DEFAULT_CALLS, **{"treasury-rates": 3, "historical-price-eod/light": 2,
@@ -169,11 +170,11 @@ class Outputs(unittest.TestCase):
 
 
 class Calls(unittest.TestCase):
-    def test_the_default_analysis_makes_18_calls(self):
+    def test_the_default_analysis_makes_19_calls(self):
         client, log = recording_client()
         with mock.patch.object(A, "FMPClient", client):
             r = A.analyze(A.parse_args(["QTRS", "--peers", "none"]))
-        self.assertEqual((len(log), r["meta"]["network_calls"]), (18, 18))
+        self.assertEqual((len(log), r["meta"]["network_calls"]), (19, 19))
         self.assertEqual(dict(collections.Counter(e for e, _ in log)), DEFAULT_CALLS)
         self.assertEqual([p["symbol"] for e, p in log if e == "historical-price-eod/light"], ["QTRS"])  # no SPY
         # twelve quarters: the eight shown and those a year before the first four; eight balance sheets, for the TTM
@@ -181,6 +182,9 @@ class Calls(unittest.TestCase):
         limits = {(p["period"], e.split("-")[0]): p["limit"] for e, p in log if e.endswith("-statement")}
         self.assertEqual(limits, {("quarter", "income"): 12, ("quarter", "cash"): 12, ("quarter", "balance"): 8,
                                   ("annual", "income"): 11, ("annual", "cash"): 11, ("annual", "balance"): 11})
+        # the company's own balance sheets, for its operating leases: five quarters hold the last fiscal year's end
+        own = next(p for e, p in log if e == "balance-sheet-statement-as-reported")
+        self.assertEqual((own["symbol"], own["period"], own["limit"]), ("QTRS", "quarter", 5))
         filings = next(p for e, p in log if e == "sec-filings-search/symbol")
         days = [dt.date.fromisoformat(filings[k]) for k in ("from", "to")]
         self.assertEqual((filings["page"], filings["limit"], (days[1] - days[0]).days), (0, 500, 400))
@@ -241,11 +245,11 @@ class Calls(unittest.TestCase):
         with mock.patch.object(A, "FMPClient", client), mock.patch.object(A.R, "render", return_value=REPORT) as rd:
             doc, report = A.run(A.parse_args(["QTRS", "--peers", "none", "--macro"]))
         self.assertEqual(dict(collections.Counter(e for e, _ in log)), MACRO_CALLS)
-        self.assertEqual(len(log), 29)
+        self.assertEqual(len(log), 30)
         self.assertEqual(sorted(p["symbol"] for e, p in log if e == "historical-price-eod/light"), ["QTRS", "SPY"])
         self.assertEqual(report, REPORT)
         (f,), kw = rd.call_args
-        self.assertEqual((f, kw["calls"]), (doc, (29, 0)))
+        self.assertEqual((f, kw["calls"]), (doc, (30, 0)))
         md = kw["macro_md"]
         self.assertTrue(md.startswith("### Treasury yields"))
         for part in ("1M ago (", "3M ago (", "1Y ago (", "### Policy rate", "### Price performance",
@@ -258,7 +262,7 @@ class Calls(unittest.TestCase):
                 mock.patch.object(A.R, "render", return_value=REPORT) as rd:
             doc, report = A.run(A.parse_args(["QTRS", "--peers", "none"]))
         self.assertEqual(report, REPORT)
-        rd.assert_called_once_with(doc, macro_md=None, calls=(18, 0))
+        rd.assert_called_once_with(doc, macro_md=None, calls=(19, 0))
         self.assertEqual(validate(doc), [])
 
 

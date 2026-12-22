@@ -54,6 +54,7 @@ CASES = {
     "MDIA": ["MDIA", "--peers", "none"],
     "LAGS": ["LAGS", "--peers", "none"],
     "SEGS": ["SEGS", "--peers", "none"],
+    "PEAK": ["PEAK", "--peers", "none"],
     "QTRS_no-ttm": ["QTRS", "--peers", "none", "--no-ttm"],
     "QUAL_no-market": ["QUAL", "--peers", "none", "--no-market"],
     "BANK_no-market": ["BANK", "--peers", "none", "--no-market"],
@@ -62,6 +63,7 @@ CASES = {
     "QTRS_avg3": ["QTRS", "--peers", "none", "--fcf-base", "avg3"],
     "UTIL_avg3": ["UTIL", "--peers", "none", "--fcf-base", "avg3"],
     "TRAP_avg3": ["TRAP", "--peers", "none", "--fcf-base", "avg3"],
+    "PEAK_latest": ["PEAK", "--peers", "none", "--fcf-base", "latest"],
     "QUAL_peers": ["QUAL", "--peers", "TRAP,UTIL,NOPE"],
     "QUAL_years3": ["QUAL", "--peers", "none", "--years", "3"],
     "REIT_years3": ["REIT", "--peers", "none", "--years", "3"],
@@ -226,7 +228,7 @@ class Report(unittest.TestCase):
         self.assertFalse([n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.level])
 
     def test_every_case_renders_its_sections_in_order(self):
-        self.assertEqual(len(REPORTS), 22)
+        self.assertEqual(len(REPORTS), 24)
         for name, text in REPORTS.items():
             with self.subTest(name):
                 doc, lines = DOCS[name], text.splitlines()
@@ -458,8 +460,7 @@ class Report(unittest.TestCase):
                 self.assertIn("- Treasury, sector and industry data skipped (--no-market).", text)
         self.assertIn("| Discount rate | 9.0% (fixed default; --no-market) |", REPORTS["QUAL_no-market"])
         self.assertIn("| Discount rate | 10.0% (user input) |", REPORTS["QUAL_user-dcf"])
-        self.assertIn("| Starting FCF |", REPORTS["QTRS_avg3"])
-        self.assertIn("(average FCF of last 3 fiscal years) |", REPORTS["QTRS_avg3"])
+        self.assertIn("| Free cash flow, average of the last 3 fiscal years | ", REPORTS["QTRS_avg3"])
         self.assertIn("Financial-sector company: an FCF-based DCF is not meaningful, so none is computed.",
                       REPORTS["BANK"])
 
@@ -548,7 +549,8 @@ def models_missing(f):
 
 def dcf_status(status):
     def mutate(f):
-        f["models"]["dcf"] = {"status": status, "inputs": None, "value_per_share": None, "low": None, "high": None,
+        f["models"]["dcf"] = {"status": status, "inputs": None, "cash_flow": None, "at_current_capex": None,
+                              "bridge": None, "value_per_share": None, "low": None, "high": None,
                               "terminal_value_share": None, "sensitivity": None}
         f["models"]["reverse_dcf"] = {"status": "no_dcf", "implied_growth_1_5": None, "discount_rate": None}
     return mutate
@@ -565,7 +567,20 @@ def negative_dcf(f):
 
 
 def default_growth(f):
-    f["models"]["dcf"]["inputs"].update(growth_source="default_5pct", growth_1_5=0.05, fcf_start_basis="average_3y")
+    f["models"]["dcf"]["inputs"].update(growth_source="default_5pct", growth_1_5=0.05)
+
+
+def before_2_4(basis):
+    """The DCF of a document of method 2.0.0 to 2.3.0: it started from the reported free cash flow."""
+    def mutate(f):
+        for k in ("cash_flow", "at_current_capex", "bridge"):
+            del f["models"]["dcf"][k]
+        f["models"]["dcf"]["inputs"].update(fcf_start=46.01e9, fcf_start_basis=basis)
+    return mutate
+
+
+def sbc_missing(f):
+    f["models"]["dcf"]["cash_flow"]["sbc"] = 0.0
 
 
 def consensus_rows(f):
@@ -695,8 +710,12 @@ VARIATIONS = {
     "DCF value not positive": (negative_dcf, [
         "**Base-case value -12.50 per share is not positive: net debt exceeds the discounted cash flows.** Range "
         "(discount rate +/-1pt, growth +/-2pt): -20.00 - -5.00."]),
-    "default growth, 3-year FCF": (default_growth, ["(average FCF of last 3 fiscal years) |",
-                                                    "| Growth yrs 1-5 | 5.0% (default (no usable revenue history)) |"]),
+    "default growth": (default_growth, ["| Growth yrs 1-5 | 5.0% (default (no usable revenue history)) |"]),
+    "DCF before 2.4.0": (before_2_4("valuation_basis"), [f"| Starting FCF | 46.01B ({fy()} FCF) |\n| Growth yrs 1-5 |",
+                                                         "| Net debt deducted | -20.00B |\n| Shares |"]),
+    "DCF before 2.4.0, 3-year FCF": (before_2_4("average_3y"), [
+        "| Starting FCF | 46.01B (average FCF of last 3 fiscal years) |"]),
+    "no stock compensation": (sbc_missing, ["| Stock-based compensation | n/a (FMP gives none) |"]),
     "consensus rows": (consensus_rows, [
         f"| {fake_fmp.LAST_FY} (ended, not yet reported) |",
         f"Analysts' figures for {fy()}, the last reported year, against the reported ones:",

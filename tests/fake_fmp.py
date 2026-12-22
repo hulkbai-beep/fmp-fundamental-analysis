@@ -22,6 +22,8 @@ Scenarios:
   LAGS  a company with quarterly statements whose newest quarter has no cash flow statement yet
   SEGS  a company with eleven fiscal years, twelve quarters, what analysts expected of each report, revenue by business
         and by region, and SEC filings
+  PEAK  a company whose capex has jumped to 30% of revenue, with operating and finance leases, preferred stock, long-term
+        investments, a one-time gain in its interest income and more diluted shares than today's market value counts
 
 Every company has an earnings calendar (the EPS it announced each quarter); QUAL also has FMP's list of peers and
 the companies of its industry.
@@ -290,6 +292,31 @@ def _lagging(c):
     return dict(c, quarters=q)
 
 
+def _peak(c):
+    """The company with capex of 10, 10, 12, 14 and 20% of revenue in its fiscal years and 30% in its last four quarters
+    (up to March 31 after the last fiscal year), interest income of 2% of revenue with a gain of 10B in the newest
+    quarter, and leases that only its own balance sheets split. Those stop at the last fiscal year: the newest filing is
+    not in yet."""
+    c = dict(c, inc=[dict(r) for r in c["inc"]], bs=[dict(r) for r in c["bs"]], cf=[dict(r) for r in c["cf"]])
+
+    def spend(income, flow, share):
+        flow["capitalExpenditure"] = -income["revenue"] * share
+        flow["freeCashFlow"] = flow["operatingCashFlow"] + flow["capitalExpenditure"]
+    for r, b, f, share in zip(c["inc"], c["bs"], c["cf"], (0.10, 0.10, 0.12, 0.14, 0.20)):
+        r.update(interestIncome=r["revenue"] * 0.02, weightedAverageShsOutDil=r["weightedAverageShsOutDil"] * 1.02)
+        b.update(capitalLeaseObligations=12e9, preferredStock=3e9, minorityInterest=1e9, longTermInvestments=20e9)
+        spend(r, f, share)
+    c["quarters"] = q = _interim(c["inc"], c["bs"], c["cf"], _quarter_ends(LAST_FY + 1, 3))
+    for r, f in list(zip(q["income-statement"], q["cash-flow-statement"]))[-4:]:
+        spend(r, f, 0.30)
+    q["income-statement"][-1]["interestIncome"] += 10e9
+    c["own_sheets"] = [{"symbol": c["profile"]["symbol"], "fiscalYear": b["fiscalYear"], "period": b["period"],
+                        "reportedCurrency": None, "date": b["date"],
+                        "data": {"operatingleaseliabilitycurrent": 1.5e9, "operatingleaseliabilitynoncurrent": 5.5e9,
+                                 "operatingleaserightofuseasset": 6.8e9}} for b in q["balance-sheet-statement"][:-1]]
+    return c
+
+
 # SEGS's revenue by business and by region in its last fiscal year, as shares of it, with the names as FMP gives them.
 # "Non-US" repeats the other regions. The year before, a tenth of the revenue was in Devices instead of Cloud.
 BUSINESSES = {"Cloud Services": 0.50, "Devices [Member]": 0.30, "Advertising And Other": 0.20}
@@ -383,7 +410,12 @@ def _more_scenarios():
         debt=[8e9] * 5, sbc_pct=0.03, fcf_ratio=[1.0] * 5, interest=[0.3e9] * 5, eps_growth_est=[0.12, 0.11, 0.10],
         rev_growth_est=[0.10, 0.09, 0.09], multiple_now=24.0, multiple_mid=27.0, sector="Technology",
         industry="Software - Infrastructure"))
-    return {"ADRX": adrx, "HALF": half, "LEND": lend, "MDIA": mdia, "LAGS": lags, "SEGS": segs}
+    peak = _peak(_company(
+        "PEAK", revenue=[100e9 * x for x in (1.0, 1.10, 1.22, 1.36, 1.50)], gm=[0.60] * 5, om=[0.30] * 5,
+        shares=[1.0e9] * 5, cash=[60e9] * 5, debt=[40e9] * 5, sbc_pct=0.05, fcf_ratio=[1.0] * 5, interest=[1.0e9] * 5,
+        eps_growth_est=[0.12, 0.11, 0.10], rev_growth_est=[0.10, 0.09, 0.09], multiple_now=22.0, multiple_mid=25.0,
+        sector="Technology", industry="Software - Infrastructure"))
+    return {"ADRX": adrx, "HALF": half, "LEND": lend, "MDIA": mdia, "LAGS": lags, "SEGS": segs, "PEAK": peak}
 
 
 def _fx_history():
@@ -515,6 +547,8 @@ def answer(endpoint, params):
         return list(reversed(rows[-int(params.get("limit", 5)):]))
     if endpoint == "cash-flow-statement-as-reported" and c and "as_reported" in c:
         return list(reversed(c["as_reported"][period][-int(params.get("limit", 5)):]))
+    if endpoint == "balance-sheet-statement-as-reported" and c:
+        return list(reversed(c.get("own_sheets", [])[-int(params.get("limit", 5)):]))
     if endpoint in ("revenue-product-segmentation", "revenue-geographic-segmentation") and c:
         return list(reversed(c.get("segments", {}).get(endpoint, [])))   # FMP gives every year, whatever the limit
     if endpoint == "sec-filings-search/symbol" and c:
