@@ -109,8 +109,9 @@ class ForeignCurrency(Checked):
             self.assertAlmostEqual(row["pe_on_fy_eps"], self.raw["profile"]["price"] / (e["epsAvg"] * RATE))
 
     def test_the_dcf_is_per_share_in_dollars(self):
-        dcf, cf = self.doc["models"]["dcf"], self.raw["cf"][-1]
-        self.assertAlmostEqual(dcf["inputs"]["fcf_start"] / (cf["freeCashFlow"] * RATE), 1, places=12)
+        dcf, inc, cf = self.doc["models"]["dcf"], self.raw["inc"][-1], self.raw["cf"][-1]
+        start = cf["freeCashFlow"] - cf["stockBasedCompensation"] + inc["interestExpense"] * 0.82   # taxed at 18%
+        self.assertAlmostEqual(dcf["inputs"]["fcf_start"] / (start * RATE), 1, places=12)
         i = dcf["inputs"]
         want = A.dcf_value(i["fcf_start"], i["growth_1_5"], i["terminal_growth"], i["discount_rate"]["value"],
                            i["net_debt"], 0.0, i["shares"])["per_share"]

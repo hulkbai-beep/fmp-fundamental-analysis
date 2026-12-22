@@ -65,6 +65,7 @@ TTL_BY_ENDPOINT = {
     "balance-sheet-statement": 7 * DAY,
     "cash-flow-statement": 7 * DAY,
     "cash-flow-statement-as-reported": 7 * DAY,
+    "balance-sheet-statement-as-reported": 7 * DAY,
     "revenue-product-segmentation": 7 * DAY,
     "revenue-geographic-segmentation": 7 * DAY,
     "sec-filings-search/symbol": DAY // 4,  # the filings of a report come in over the day
@@ -408,6 +409,7 @@ PROBES = [
     ("balance-sheet-statement", {"period": "annual", "limit": 5}),
     ("cash-flow-statement", {"period": "annual", "limit": 5}),
     ("cash-flow-statement-as-reported", {"period": "annual", "limit": 5}),
+    ("balance-sheet-statement-as-reported", {"period": "quarter", "limit": 5}),
     ("revenue-product-segmentation", {"period": "annual"}),
     ("revenue-geographic-segmentation", {"period": "annual"}),
     ("sec-filings-search/symbol", {"page": 0, "limit": 100}),

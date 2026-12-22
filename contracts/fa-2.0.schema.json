@@ -764,13 +764,13 @@
           }
         },
         "dcf": {
-          "description": "two-stage FCF DCF: 5 years at growth_1_5, then terminal_growth",
+          "description": "two-stage DCF of a starting cash flow: 5 years at growth_1_5, 5 years fading, then terminal_growth",
           "type": "object",
           "additionalProperties": false,
-          "required": ["status", "inputs", "value_per_share", "low", "high", "terminal_value_share", "sensitivity"],
+          "required": ["status", "inputs", "cash_flow", "at_current_capex", "bridge", "value_per_share", "low", "high", "terminal_value_share", "sensitivity"],
           "properties": {
             "status": {
-              "description": "value_not_positive: net debt exceeds the discounted cash flows; skipped_financial: banks and insurers (FCF means little); skipped_captive_finance: an industrial company with a captive finance arm (its loan book is in the debt and cash flows); no_fx_rate: statements and price in two currencies with no exchange rate; fcf_not_positive: the starting FCF is not positive; fcf_missing: FMP has none for that period; invalid_inputs: the discount rate does not exceed terminal growth",
+              "description": "value_not_positive: net debt exceeds the discounted cash flows; skipped_financial: banks and insurers (FCF means little); skipped_captive_finance: an industrial company with a captive finance arm (its loan book is in the debt and cash flows); no_fx_rate: statements and price in two currencies with no exchange rate; fcf_not_positive: the starting cash flow is not positive (cash_flow has its steps); fcf_missing: FMP has none for that period; invalid_inputs: the discount rate does not exceed terminal growth",
               "enum": ["ok", "value_not_positive", "skipped_financial", "skipped_captive_finance", "no_fx_rate", "fcf_not_positive", "fcf_missing", "invalid_inputs", "unavailable"]
             },
             "inputs": {
@@ -778,12 +778,15 @@
               "additionalProperties": false,
               "required": ["fcf_start", "fcf_start_basis", "growth_1_5", "growth_source", "terminal_growth", "discount_rate", "net_debt", "shares"],
               "properties": {
-                "fcf_start": {"description": "starting free cash flow", "$ref": "#/$defs/num"},
-                "fcf_start_basis": {
-                  "description": "valuation_basis: the FCF of the period in periods.valuation_basis; average_3y: --fcf-base avg3",
-                  "enum": ["valuation_basis", "average_3y"]
+                "fcf_start": {
+                  "description": "starting cash flow: the sum of cash_flow's reported, capex, sbc and interest (the reported FCF before method_version 2.4.0)",
+                  "$ref": "#/$defs/num"
                 },
-                "growth_1_5": {"description": "FCF growth a year for years 1-5", "$ref": "#/$defs/num"},
+                "fcf_start_basis": {
+                  "description": "usual_capex: the period in periods.valuation_basis with capex at its average share of revenue over the fiscal years; valuation_basis: that period as it was (--fcf-base latest, and always before 2.4.0); average_3y: the average of the last 3 fiscal years (--fcf-base avg3)",
+                  "enum": ["usual_capex", "valuation_basis", "average_3y"]
+                },
+                "growth_1_5": {"description": "cash flow growth a year for years 1-5", "$ref": "#/$defs/num"},
                 "growth_source": {"enum": ["user", "revenue_cagr_clamped_0_15", "default_5pct"]},
                 "terminal_growth": {"$ref": "#/$defs/num"},
                 "discount_rate": {
@@ -806,8 +809,70 @@
                     "clamped": {"description": "the 7-13% limit applied", "type": ["boolean", "null"]}
                   }
                 },
-                "net_debt": {"description": "net debt of the valuation basis period", "$ref": "#/$defs/num"},
-                "shares": {"description": "market cap / price", "$ref": "#/$defs/num"}
+                "net_debt": {
+                  "description": "net debt of the valuation basis period without bridge.operating_leases (with them before 2.4.0)",
+                  "$ref": "#/$defs/num"
+                },
+                "shares": {
+                  "description": "the larger of market cap / price and the period's diluted average (market cap / price before 2.4.0)",
+                  "$ref": "#/$defs/num"
+                }
+              }
+            },
+            "cash_flow": {
+              "description": "how the starting cash flow is made up; also given when it is not positive; null before 2.4.0",
+              "type": ["object", "null"],
+              "additionalProperties": false,
+              "required": ["basis", "reported", "capex", "sbc", "interest", "capex_pct", "capex_pct_average"],
+              "properties": {
+                "basis": {
+                  "description": "as inputs.fcf_start_basis; also given without a DCF",
+                  "enum": ["usual_capex", "valuation_basis", "average_3y"]
+                },
+                "reported": {"description": "free cash flow as reported", "$ref": "#/$defs/num"},
+                "capex": {
+                  "description": "change from capex at capex_pct_average of revenue instead of capex_pct (0 for the other bases)",
+                  "$ref": "#/$defs/num"
+                },
+                "sbc": {"description": "stock-based compensation, deducted (0: FMP gives none)", "$ref": "#/$defs/num"},
+                "interest": {
+                  "description": "interest expense less interest income, after tax, put back: net debt stands for it",
+                  "$ref": "#/$defs/num"
+                },
+                "capex_pct": {"description": "capex / revenue of the period (null unless usual_capex)", "$ref": "#/$defs/num"},
+                "capex_pct_average": {"description": "its average over the fiscal years", "$ref": "#/$defs/num"}
+              }
+            },
+            "at_current_capex": {
+              "description": "the same DCF with the period's own capex; null for the other bases",
+              "type": ["object", "null"],
+              "additionalProperties": false,
+              "required": ["fcf_start", "value_per_share", "implied_growth_1_5"],
+              "properties": {
+                "fcf_start": {"$ref": "#/$defs/num"},
+                "value_per_share": {"description": "null when fcf_start is not positive", "$ref": "#/$defs/num"},
+                "implied_growth_1_5": {
+                  "description": "as reverse_dcf (null also outside the range searched)",
+                  "$ref": "#/$defs/num"
+                }
+              }
+            },
+            "bridge": {
+              "description": "beside inputs.net_debt, what lies between the value of the business and that of its shares; null without a value and before 2.4.0",
+              "type": ["object", "null"],
+              "additionalProperties": false,
+              "required": ["operating_leases", "minority_interest", "preferred_stock", "long_term_investments"],
+              "properties": {
+                "operating_leases": {
+                  "description": "left out of net debt: their rent is in the cash flow (0: none, or not told apart)",
+                  "$ref": "#/$defs/num"
+                },
+                "minority_interest": {"description": "deducted", "$ref": "#/$defs/num"},
+                "preferred_stock": {"description": "deducted, at book value", "$ref": "#/$defs/num"},
+                "long_term_investments": {
+                  "description": "not counted: their income may be in the cash flow already",
+                  "$ref": "#/$defs/num"
+                }
               }
             },
             "value_per_share": {
@@ -849,7 +914,7 @@
               "enum": ["ok", "below_range", "above_range", "not_computable", "no_dcf"]
             },
             "implied_growth_1_5": {
-              "description": "years 1-5 FCF growth at which the DCF value equals today's price",
+              "description": "years 1-5 growth of the starting cash flow at which the DCF value equals today's price",
               "$ref": "#/$defs/num"
             },
             "discount_rate": {"$ref": "#/$defs/num"}

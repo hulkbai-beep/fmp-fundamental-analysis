@@ -27,9 +27,10 @@ Conventions:
                     revenue and more measures not meaningful for lenders, captive finance arms; 2.2.0: EBITDA from
                     operating income, media companies' content amortization apart from D&A, the P/E on operating
                     profit, the forward P/E history on the analysts' EPS, the last complete TTM while a cash flow
-                    statement is missing) or a block is added (2.3.0: quarters, next_report, long_history, segments
-                    and filings; no figure of 2.2.0 changed). A result saved by v1.x keeps 2.0.0, the methods its
-                    numbers were computed with.
+                    statement is missing; 2.4.0: the DCF starts from capex at its average share of revenue, deducts
+                    stock-based compensation, and counts interest and operating leases once) or a block is added
+                    (2.3.0: quarters, next_report, long_history, segments and filings; no figure of 2.2.0 changed). A
+                    result saved by v1.x keeps 2.0.0, the methods its numbers were computed with.
 
 contracts/fa-2.0.schema.json describes every field; tests/test_facts.py checks the shape, the absence of
 judgement words, and that results saved by earlier versions convert to the same documents as before.
@@ -43,7 +44,7 @@ import sys
 from pathlib import Path
 
 FACTS = "fa-2.0"
-METHOD_VERSION = "2.3.0"
+METHOD_VERSION = "2.4.0"
 # Results saved by v1.x carry no method_version: their numbers were computed with the 2.0.0 methods.
 LEGACY_METHOD_VERSION = "2.0.0"
 
@@ -475,18 +476,25 @@ def _discount(d, capm):
 
 def _dcf(r):
     d = r.get("dcf") or {}
+    growth_src, basis = str(d.get("growth_source") or ""), str(d.get("fcf_start_basis") or "")
+    # from the period in periods.valuation_basis (latest fiscal year or TTM), or a 3-year average
+    basis = ("average_3y" if basis.startswith("average") else
+             "usual_capex" if basis == "usual_capex" else "valuation_basis")
+    # how the starting cash flow is made up, the value at the period's own capex, and what lies between the business and
+    # its shares beside net debt; null in results saved before 2.4.0, whose DCF started from the reported FCF
+    more = {part: {k: _num(v) for k, v in d[part].items()} if d.get(part) else None
+            for part in ("cash_flow", "at_current_capex", "bridge")}
+    if more["cash_flow"]:
+        more["cash_flow"]["basis"] = basis   # also there without a DCF
     if d.get("skipped") or _num(d.get("value_per_share")) is None:
         code = (next((c for k, c in DCF_SKIPS if k in d["skipped"]), _code(d["skipped"])) if d.get("skipped")
                 else "unavailable")
         return ({"status": code, "inputs": None, "value_per_share": None, "low": None, "high": None,
-                 "terminal_value_share": None, "sensitivity": None},
+                 "terminal_value_share": None, "sensitivity": None, **more},
                 {"status": "no_dcf", "implied_growth_1_5": None, "discount_rate": None})
-    growth_src = str(d.get("growth_source") or "")
     inputs = {
         "fcf_start": _num(d.get("fcf_start")),
-        # the FCF of the period in periods.valuation_basis (latest fiscal year or TTM), or a 3-year average
-        "fcf_start_basis": ("average_3y" if str(d.get("fcf_start_basis") or "").startswith("average")
-                            else "valuation_basis"),
+        "fcf_start_basis": basis,
         "growth_1_5": _num(d.get("growth_1_5")),
         "growth_source": ("user" if growth_src == "user input" else
                           "revenue_cagr_clamped_0_15" if growth_src.startswith("historical revenue CAGR") else
@@ -501,7 +509,7 @@ def _dcf(r):
            "terminal_value_share": _num(d.get("terminal_value_share")),
            "sensitivity": {"discount_rates": [_num(x) for x in d.get("grid_rates") or []],
                            "growth_1_5": [_num(x) for x in d.get("grid_growths") or []],
-                           "value_per_share": [[_num(v) for v in row] for row in d.get("grid") or []]}}
+                           "value_per_share": [[_num(v) for v in row] for row in d.get("grid") or []]}, **more}
     ig, note = _num(d.get("implied_growth")), str(d.get("implied_growth_note") or "")
     status = ("ok" if ig is not None else "below_range" if note.startswith("below") else
               "above_range" if note.startswith("above") else "not_computable")

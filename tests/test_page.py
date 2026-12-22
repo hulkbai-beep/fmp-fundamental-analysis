@@ -264,6 +264,17 @@ class Form(unittest.TestCase):
         # the page itself adds nothing else to the query
         self.assertEqual(set(re.findall(r'\bq\.(?:set|append)\("([^"]+)"', SCRIPT)), {"symbol"})
 
+    def test_the_starting_cash_flow_options(self):
+        """The form offers what the command line does, its default first, and the server passes each on."""
+        import server
+        options = re.findall(r'<option value="(\w+)"', re.search(r'<select name="fcf_base">.*?</select>', PAGE)[0])
+        self.assertEqual(options, ["usual", "latest", "avg3"])
+        self.assertEqual(server.A.parse_args(["QUAL"]).fcf_base, options[0])
+        for option in options:
+            with mock.patch.object(server.A, "run_page", return_value=({}, "", {"prices": []})) as run:
+                server.run_analysis({"symbol": "QUAL", "fcf_base": option})
+            self.assertEqual(run.call_args[0][0].fcf_base, option)
+
     def test_no_implied_volatility_input(self):
         self.assertNotIn("iv", form_fields())
         self.assertNotRegex(PAGE, r"""["'&?]iv\b""")

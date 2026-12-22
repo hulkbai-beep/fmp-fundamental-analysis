@@ -123,7 +123,7 @@ FMP's ready-made ratios (Alphabet's twelve months to September 2026: 318.7B in F
 
 | Metric | Formula | Notes |
 |---|---|---|
-| Net debt | total debt - cash & ST investments | negative = net cash |
+| Net debt | total debt - cash & ST investments | negative = net cash; the debt holds all leases (the DCF leaves the operating ones out: section 7) |
 | Net debt / EBITDA | | n/a when EBITDA <= 0; utilities and REITs typically carry more |
 | Debt / equity | total debt / equity | n/a when equity <= 0 |
 | Current ratio | current assets / current liabilities | below 1 is common where customers pay before suppliers are paid (fast inventory turns) |
@@ -140,7 +140,7 @@ the buyback history show which.
 | FCF | operating cash flow - capex | |
 | FCF / net income | | above 1: cash earnings exceed reported ones; below 1: part of the profit did not turn into cash |
 | Capex % revenue | | low for asset-light businesses, high for manufacturing and telecom |
-| Stock comp % revenue | | a non-cash cost that dilutes shareholders; FCF does not deduct it |
+| Stock comp % revenue | | a non-cash cost that dilutes shareholders; FCF does not deduct it, the DCF does (section 7) |
 | Share count YoY | diluted weighted shares | falling = net buybacks; rising = net issuance |
 | Shareholder yield | (dividends + buybacks - stock issued) / market cap | n/a without a cash flow statement |
 
@@ -170,7 +170,7 @@ above depreciation, or when charges called one-off recur; the FCF / net income r
   - The note does not tell a gain that comes back every year (interest on a large cash balance, Coca-Cola's share in
     its bottlers' profits) from a one-time one, and it does not see a one-time item booked inside operating income (a
     restructuring charge, an impairment) or a one-time tax item on its own.
-  - The items stay in net income, EPS and ROE, and a cash one stays in FCF and the DCF's starting FCF.
+  - The items stay in net income, EPS and ROE, and a cash one stays in FCF and the DCF's starting cash flow.
 - "Now" uses TTM fundamentals when quarterly data is available, otherwise the last fiscal year (the Data basis line
   says which), with today's price and market cap.
 - "History" values use the closing price on each fiscal-year-end date with that year's numbers (market cap = that
@@ -215,13 +215,43 @@ negative, which lowers both scores while the cash flows stay the same.
 
 ## 7. DCF and reverse DCF
 
-Model: starting FCF grows at `g` for years 1-5, fades linearly to terminal growth over years
-6-10, then a Gordon-growth terminal value. Enterprise value - net debt - minority interest =
-equity value, divided by current shares (market cap / price). Net debt and minority interest are those of the
-valuation basis period (TTM or the latest fiscal year).
+Model: a starting cash flow grows at `g` for years 1-5, fades linearly to terminal growth over years 6-10, then a
+Gordon-growth terminal value. Net debt, the minority interests and the preferred stock come off that sum, and the rest
+is divided by the shares. All of it is of the valuation basis period (TTM or the latest fiscal year).
 
-Defaults: starting FCF = the valuation basis period's FCF (`--fcf-base avg3`: the average of the last 3 fiscal
-years), terminal growth 2.5%, `g` = historical revenue CAGR clamped to 0-15% (5% without a usable revenue history),
+**The starting cash flow** is the period's free cash flow with three changes. The report prints each of them, and
+fa-2.0 has them in `models.dcf.cash_flow`:
+- **Capex at its average share of revenue**: + (the period's capex % revenue - its average over the fiscal years
+  shown) x revenue. The model takes its first year as the normal level, so it would carry a peak in capex on for ever
+  (Alphabet: 33.9% of revenue in the twelve months to September 2026, 13.8% on average in FY2021-FY2025). It works both
+  ways: TSMC now spends less of its revenue than on average, which lowers its start. The figures cannot tell whether a
+  new level will last, so the report also gives the value and the implied growth at the period's own capex
+  (`models.dcf.at_current_capex`).
+- **Stock-based compensation** comes off: a cost that free cash flow leaves out. FMP gives none for about a fifth of
+  large companies (AT&T, Walmart, Novo Nordisk): the report then says so and nothing comes off.
+- **Net interest goes back in**: + (interest expense - interest income) x (1 - the tax rate of section 2). Free cash
+  flow is after interest, and net debt, which stands for it, comes off the value, so it would count twice. Interest
+  income counts up to the 10-year Treasury yield + 1 point on cash and long-term investments (4% + 1 point without
+  Treasury data): FMP also puts paper gains, one-time fees and other finance income there (Alibaba, Netflix, Novo
+  Nordisk).
+
+`--fcf-base latest` leaves out the first change; `--fcf-base avg3` does too, and averages the rest over the last 3
+fiscal years.
+
+**From the business to its shares** (`models.dcf.bridge`):
+- Net debt is taken **without the operating leases**, whose rent is in the cash flow already. FMP's total debt holds
+  operating and finance leases in one figure; the company's own balance sheet (`balance-sheet-statement-as-reported`:
+  the newest one up to the period's end, at most 400 days before it) tells them apart. Where that gives no liability
+  the right-of-use asset stands in (Amazon); without such a balance sheet all leases stay in. They also do under IFRS,
+  which many foreign companies use: it knows no operating leases for a tenant, and free cash flow is before the
+  payments.
+- Minority interests and preferred stock come off at book value.
+- The shares are the larger of market cap / price and the period's diluted average, so that options and convertible
+  bonds count. A diluted average more than 1.5 times today's count is on another basis and is not used.
+- Long-term investments are listed, with their amount per share, but not counted: bonds that could be sold like cash
+  (Apple) and stakes in other companies (Alphabet) are one figure in FMP.
+
+Defaults: terminal growth 2.5%, `g` = historical revenue CAGR clamped to 0-15% (5% without a usable revenue history),
 and a rate-linked discount rate (CAPM):
 
     discount = 10Y Treasury yield + beta x US equity risk premium, kept within 7-13%,
@@ -250,19 +280,20 @@ and must stay below the discount rate.
 
 The output:
 - Value per share for the base case, and the range: the lowest and highest values of the grid cells within 1
-  point of the base discount rate and 2 points of the base growth.
+  point of the base discount rate and 2 points of the base growth. The value at the period's own capex stands beside
+  them: when the two are far apart, the capex assumption matters more than the discount rate or the growth.
 - Sensitivity grid: discount rates from 2 points below to 2 points above the base in 1-point steps (leaving out any
   rate not more than 0.5 point above the terminal growth) against growth for years 1-5 from 4 points below to 4
   points above the base in 2-point steps.
 - If terminal value is >75% of the total, the result is dominated by far-future assumptions; the grid shows how
   much the value moves with its two main inputs, so report the range with the base case.
 - Reverse DCF: the growth `g` for years 1-5 at which the model's value per share equals today's price, with the same
-  discount rate, fade and terminal growth. It is searched between -50% and +100% a year; outside that range the
-  report says so. It states what the price assumes; set it beside the historical revenue / FCF growth and the
-  analysts' revenue growth as facts.
-- No DCF when the starting FCF is not positive or FMP has none for the period, for a financial company or an industrial
-  company with a captive finance arm (section 10), or when the statements are in another currency and FMP has no
-  exchange rate (section 5);
+  starting cash flow, discount rate, fade and terminal growth. It is searched between -50% and +100% a year; outside
+  that range the report says so. It states what the price assumes; set it beside the historical revenue / FCF growth
+  and the analysts' revenue growth as facts.
+- No DCF when the starting cash flow is not positive (the report still prints its steps) or FMP has no free cash flow
+  for the period, for a financial company or an industrial company with a captive finance arm (section 10), or when the
+  statements are in another currency and FMP has no exchange rate (section 5);
   a value per share that is not positive means net debt exceeds the discounted cash flows. fa-2.0 status codes:
   `fcf_not_positive`, `fcf_missing`, `skipped_financial`, `skipped_captive_finance`, `no_fx_rate`, `invalid_inputs`
   (the discount rate must exceed the terminal growth), `value_not_positive`; for the reverse DCF `below_range`,

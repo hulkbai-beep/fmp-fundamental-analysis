@@ -93,7 +93,7 @@ def run_analysis(q):
             if not math.isfinite(x):
                 return 400, {"error": f"{key} must be a number (percent)."}
             argv.append(f"{flag}={x}")  # attached: str(-0.005 / 100) is "-5e-05"
-    if q.get("fcf_base") in ("latest", "avg3"):
+    if q.get("fcf_base") in ("usual", "latest", "avg3"):
         argv.append(f"--fcf-base={q['fcf_base']}")
     if q.get("macro") == "1":
         argv.append("--macro")

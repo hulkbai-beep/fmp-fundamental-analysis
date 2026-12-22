@@ -96,6 +96,8 @@ ADDED_SINCE_8C5CEED = {
     "data_quality.borrowed_depreciation": [],
     # 2.3.0
     "quarters": None, "next_report": None, "long_history": None, "segments": None, "filings": None,
+    # 2.4.0
+    "models.dcf.cash_flow": None, "models.dcf.at_current_capex": None, "models.dcf.bridge": None,
 }
 # The per-period columns it gained (2.2.0), which the TTM has too. A v1.x result holds the pre-tax income only.
 ADDED_COLUMNS = {"statements": ("depreciation_amortization", "content_amortization", "non_operating_income",
@@ -324,7 +326,7 @@ class Schema(unittest.TestCase):
     def test_version_matches_the_module(self):
         self.assertEqual(SCHEMA["properties"]["contract"]["const"], F.FACTS)
         self.assertEqual(SCHEMA["$id"], F.FACTS)
-        self.assertEqual((F.FACTS, F.METHOD_VERSION, F.LEGACY_METHOD_VERSION), ("fa-2.0", "2.3.0", "2.0.0"))
+        self.assertEqual((F.FACTS, F.METHOD_VERSION, F.LEGACY_METHOD_VERSION), ("fa-2.0", "2.4.0", "2.0.0"))
         self.assertEqual({f["method_version"] for f in DOCS.values()}, {F.METHOD_VERSION})
 
     def test_every_object_always_has_all_its_keys(self):
@@ -442,9 +444,9 @@ class Documents(unittest.TestCase):
                          ("financial", "skipped_financial", "no_dcf", "not_applicable"))
         self.assertIn("dcf", bank["company"]["not_meaningful"])
         self.assertEqual(DOCS["EXCH"]["company"]["kind"], "fee_financial")
-        self.assertEqual(util["models"]["dcf"]["status"], "fcf_not_positive")
-        self.assertEqual(trap["models"]["dcf"]["status"], "value_not_positive")
-        self.assertLessEqual(trap["models"]["dcf"]["value_per_share"], 0)
+        for f in (util, trap):   # little cash flow under a lot of debt
+            self.assertEqual(f["models"]["dcf"]["status"], "value_not_positive")
+            self.assertLessEqual(f["models"]["dcf"]["value_per_share"], 0)
         self.assertEqual((reit["company"]["kind"], reit["models"]["altman"]["status"]), ("reit", "not_meaningful"))
         self.assertEqual((qtrs["periods"]["valuation_basis"], qtrs["ttm"]["period"], qtrs["ttm"]["currency"]),
                          ("TTM", "TTM", "USD"))

@@ -96,7 +96,7 @@ DCF_SKIPS = {
                                 "computed."),
     "no_fx_rate": ("The statements are in another currency than the price and FMP has no exchange rate, so no DCF is "
                    "computed."),
-    "fcf_not_positive": "Starting FCF is not positive; DCF not applicable.",
+    "fcf_not_positive": "The starting cash flow is not positive, so no DCF is computed.",
     "fcf_missing": "FMP has no free cash flow for the period the valuation uses, so no DCF is computed.",
     "invalid_inputs": "DCF inputs invalid (discount rate must exceed terminal growth).",
 }
@@ -116,6 +116,11 @@ def money(v):
         if a >= div_:
             return f"{s}{a / div_:.2f}{suf}"
     return f"{s}{a:.0f}"
+
+
+def change(v):
+    """An amount added (+) or taken off (-)."""
+    return ("+" if v is not None and v > 0 else "") + money(v)
 
 
 def txt(v):
@@ -772,31 +777,78 @@ def _discount_source(d):
             "fixed default; Treasury/risk-premium data unavailable")
 
 
+def _basis_name(f):
+    """The period the valuation uses, inside a sentence."""
+    basis = txt(get(f, "periods", "valuation_basis"))
+    return "the TTM" if basis == "TTM" else basis
+
+
+def _starting_cash_flow(f, d):
+    """The rows from the reported free cash flow to the DCF's starting cash flow; [] for a document before 2.4.0, whose
+    DCF started from the reported one."""
+    c, years = d.get("cash_flow"), get(f, "periods", "fiscal_years") or [None]
+    if not c:
+        return []
+    rows = [["Free cash flow" + (", average of the last 3 fiscal years" if c["basis"] == "average_3y" else
+                                 f" ({txt(get(f, 'periods', 'valuation_basis'))})"), money(c["reported"])]]
+    if c["capex_pct_average"] is not None:
+        span = "-".join(dict.fromkeys((txt(years[0]), txt(years[-1]))))   # one label for a single year
+        rows.append(["Capex at its average share of revenue",
+                     f"{change(c['capex'])} ({pct(c['capex_pct_average'])} of revenue on average in {span}, "
+                     f"{pct(c['capex_pct'])} in {_basis_name(f)})"])
+    return rows + [
+        ["Stock-based compensation", change(c["sbc"]) if c["sbc"] else "n/a (FMP gives none)"],
+        ["Net interest after tax, counted through net debt", change(c["interest"])],
+        ["Starting cash flow", money(sum(c[k] for k in ("reported", "capex", "sbc", "interest")))]]
+
+
+def _at_current_capex(f, d):
+    """The same DCF with the period's own capex, in one sentence."""
+    now = d.get("at_current_capex")
+    if not now:
+        return []
+    return [f"\nAt the capex of {_basis_name(f)} the starting cash flow is {money(now['fcf_start'])}" + (
+        f" and the value {per_share(now['value_per_share'])} per share." if now["value_per_share"] is not None else
+        ": no DCF.")]
+
+
 def dcf_section(f):
     out = ["\n## 9. DCF"]
     d = get(f, "models", "dcf") or {}
-    inp = d.get("inputs")
+    inp, rows = d.get("inputs"), _starting_cash_flow(f, d)
     if not inp or d.get("value_per_share") is None:
         out.append(DCF_SKIPS.get(d.get("status"), "DCF not available."))
+        if rows:
+            out += [table(["Assumption", "Value"], rows)] + _at_current_capex(f, d)
         return out
     out.append("FCF-based, 10 years + terminal value.")
-    basis = (f"{txt(get(f, 'periods', 'valuation_basis'))} FCF" if inp.get("fcf_start_basis") == "valuation_basis"
-             else "average FCF of last 3 fiscal years")
-    disc = inp.get("discount_rate") or {}
-    out.append(table(["Assumption", "Value"], [
-        ["Starting FCF", f"{money(inp.get('fcf_start'))} ({basis})"],
+    if not rows:
+        basis = (f"{txt(get(f, 'periods', 'valuation_basis'))} FCF" if inp.get("fcf_start_basis") == "valuation_basis"
+                 else "average FCF of last 3 fiscal years")
+        rows = [["Starting FCF", f"{money(inp.get('fcf_start'))} ({basis})"]]
+    disc, bridge = inp.get("discount_rate") or {}, d.get("bridge") or {}
+    leases, investments = bridge.get("operating_leases"), bridge.get("long_term_investments")
+    rows += [
         ["Growth yrs 1-5", f"{pct(inp.get('growth_1_5'))} "
                            f"({GROWTH_SOURCES.get(inp.get('growth_source'), inp.get('growth_source'))})"],
         ["Growth yrs 6-10", f"fades linearly to terminal {pct(inp.get('terminal_growth'))}"],
         ["Discount rate", f"{pct(disc.get('value'))} ({_discount_source(disc)})"],
-        ["Net debt deducted", money(inp.get("net_debt"))],
-        ["Shares", money(inp.get("shares"))],
-    ]))
+        ["Net debt deducted", money(inp.get("net_debt")) +
+         (f" (without {money(leases)} of operating leases: their rent is in the cash flow)" if leases else "")],
+    ]
+    rows += [[name, money(bridge[k])] for name, k in (("Minority interests deducted", "minority_interest"),
+                                                      ("Preferred stock deducted", "preferred_stock")) if bridge.get(k)]
+    rows.append(["Shares", money(inp.get("shares"))])
+    if investments and inp.get("shares"):
+        rows.append(["Long-term investments, not counted",
+                     f"{money(investments)} ({per_share(investments / inp['shares'])} per share)"])
+    out.append(table(["Assumption", "Value"], rows))
     v = d["value_per_share"]
     head = (f"Base-case value {per_share(v)} per share." if v > 0 else
             f"Base-case value {per_share(v)} per share is not positive: net debt exceeds the discounted cash flows.")
     out.append(f"\n**{head}** Range (discount rate +/-1pt, growth +/-2pt): {per_share(d.get('low'))} - "
                f"{per_share(d.get('high'))}. Terminal value is {pct(d.get('terminal_value_share'))} of the total.")
+    out += _at_current_capex(f, d)
     sens = d.get("sensitivity") or {}
     if sens.get("value_per_share"):
         out.append("\nValue per share (rows = discount rate, columns = growth yrs 1-5):")
@@ -805,8 +857,10 @@ def dcf_section(f):
                           for r, row in zip(sens.get("discount_rates") or [], sens["value_per_share"])]))
     rev = get(f, "models", "reverse_dcf") or {}
     if rev.get("implied_growth_1_5") is not None:
-        out.append(f"\n**Reverse DCF:** today's price implies ~{pct(rev['implied_growth_1_5'])} FCF growth per year "
-                   f"for 5 years (then fading), at a {pct(rev.get('discount_rate'))} discount rate.")
+        now = get(d, "at_current_capex", "implied_growth_1_5")
+        out.append(f"\n**Reverse DCF:** today's price implies ~{pct(rev['implied_growth_1_5'])} cash flow growth "
+                   f"per year for 5 years (then fading), at a {pct(rev.get('discount_rate'))} discount rate" +
+                   (f"; ~{pct(now)} at the capex of {_basis_name(f)}." if now is not None else "."))
     elif rev.get("status") in REVERSE_DCF:
         out.append("\n" + REVERSE_DCF[rev["status"]])
     return out

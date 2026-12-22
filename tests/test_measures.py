@@ -1,6 +1,6 @@
 """
-Offline tests of the measures of method 2.2.0 and of the standard models, each against figures worked out by hand from
-the inputs:
+Offline tests of the measures of methods 2.2.0 and 2.4.0 and of the standard models, each against figures worked out by
+hand from the inputs:
 
   - EBIT is operating income and EBITDA adds D&A to it, from whichever statement has it; a lender keeps FMP's own;
   - the items outside operating income, and the P/E without them;
@@ -10,6 +10,8 @@ the inputs:
   - a quarter without its cash flow statement leaves the last complete twelve months, a fiscal year without one keeps
     its P/E, and cached statements are asked for again once the company has reported;
   - the automatic peers are US listings of other companies, topped up from the company's industry;
+  - the DCF starts from capex at its average share of revenue, deducts stock-based compensation, and counts interest and
+    operating leases once;
   - the DCF, the reverse DCF, the Piotroski and Altman scores and the CAPM rate.
 
     python -m unittest discover -s tests
@@ -541,6 +543,134 @@ class AutomaticPeers(Checked):
         self.assertEqual([p["status"] for p in doc["peers"]], ["ok"] * 4 + ["no_data"])
         self.assertEqual([e for e, _ in log if e in ("stock-peers", "company-screener")],
                          ["stock-peers", "company-screener"])
+
+
+# ---------------------------------------------------------------------------- what the DCF starts from and deducts
+class DcfInputs(Checked):
+    def flow(self, treasury=0.04, capex_pct=0.10, **change):
+        """Free cash flow of 20 on revenue of 200 after capex of 50, with stock compensation of 12, interest of 3 paid
+        and 4 earned on 100 of cash and investments, and a tax rate of 20%."""
+        y = {"fcf": 20.0, "revenue": 200.0, "capex_pct": 0.25, "sbc": 12.0, "interest_expense": 3.0,
+             "interest_income": 4.0, "cash": 70.0, "long_term_investments": 30.0, "tax_rate": 0.2}
+        return A.starting_cash_flow(dict(y, **change), treasury, capex_pct)
+
+    def test_the_steps_to_the_starting_cash_flow(self):
+        flow = self.flow()
+        for step, want in (("reported", 20.0), ("capex", 30.0), ("sbc", -12.0), ("interest", -0.8)):
+            self.assertAlmostEqual(flow[step], want, msg=step)
+        self.assertAlmostEqual(self.flow(capex_pct=0.30)["capex"], -10.0)       # capex below its average (TSMC)
+        self.assertEqual(self.flow(capex_pct=None)["capex"], 0.0)
+        self.assertIsNone(self.flow(fcf=None))
+        nothing = self.flow(sbc=None, interest_expense=None, interest_income=None, long_term_investments=None)
+        self.assertEqual([str(nothing[k]) for k in ("sbc", "interest")], ["0.0", "0.0"])
+
+    def test_interest_income_is_at_most_a_yield_on_the_cash(self):
+        """Netflix's 2.8B termination fee and Alibaba's paper gains are in FMP's interest income: only the 10-year yield
+        plus 1 point on the 100 of cash and investments counts."""
+        for treasury, counted in ((0.04, 5.0), (None, 5.0), (0.09, 10.0)):      # 4% without Treasury data
+            self.assertAlmostEqual(self.flow(treasury, interest_income=50.0)["interest"], (3 - counted) * 0.8)
+
+    def test_operating_leases_from_the_companys_own_balance_sheet(self):
+        def leases(*sheets, end="2026-09-30", fmp=98.45):
+            rows = [{"date": day, "data": {f"operatinglease{k}": v for k, v in lines.items()}} for day, lines in sheets]
+            return A.operating_leases({"date": end, "leases": fmp}, rows)
+        microsoft = {"liabilitycurrent": 5.2, "liabilitynoncurrent": 22.3, "rightofuseasset": 26.0}
+        self.assertAlmostEqual(leases(("2026-09-30", microsoft)), 27.5)         # the rest are finance leases
+        self.assertEqual(leases(("2026-09-30", {"liability": 30.0, "liabilitynoncurrent": 22.3})), 30.0)
+        self.assertEqual(leases(("2026-09-30", {"rightofuseasset": 86.0})), 86.0)           # Amazon
+        self.assertEqual(leases(("2026-09-30", microsoft), fmp=20.0), 20.0)     # no more than FMP has in the debt
+        # the newest sheet up to the period's end, in whatever order they come; none from more than 400 days before
+        older = {"liability": 11.0}
+        self.assertEqual(leases(("2026-03-31", older), ("2026-06-30", {"liability": 12.0})), 12.0)
+        self.assertEqual(leases(("2026-12-31", microsoft), ("2026-10-03", older)), 11.0)
+        self.assertEqual([leases((day, older)) for day in ("2025-08-26", "2025-08-25")], [11.0, 0.0])
+        for none in (leases(), leases(("2026-09-30", {})), leases(("2026-09-30", microsoft), fmp=None)):
+            self.assertEqual(none, 0.0)
+
+    def test_a_company_at_a_peak_of_its_capex(self):
+        """PEAK's capex went from 10% of revenue to 30%, so its free cash flow is negative; at the five years' average
+        of 13.2% it is not. Of the 11B a year that FMP gives as interest income, 10B are a gain."""
+        doc, report = run("PEAK")
+        self.well_formed(doc, report)
+        q = fake_fmp.SCENARIOS["PEAK"]["quarters"]
+        revenue = sum(r["revenue"] for r in q["income-statement"][-4:])
+        dcf, reverse = doc["models"]["dcf"], doc["models"]["reverse_dcf"]
+        flow, i = dcf["cash_flow"], dcf["inputs"]
+        reported = sum(r["freeCashFlow"] for r in q["cash-flow-statement"][-4:])
+        self.assertLess(reported, 0)
+        want = {"reported": reported, "capex": (0.30 - 0.132) * revenue, "sbc": -0.05 * revenue,
+                "interest": (1.025e9 - 0.052 * 80e9) * 0.82}                    # 10-year yield 4.2% plus 1 point
+        for step, value in want.items():
+            self.assertAlmostEqual(flow[step] / value, 1, msg=step)
+        self.assertAlmostEqual(i["fcf_start"], sum(flow[k] for k in want))
+        self.assertEqual((i["fcf_start_basis"], round(flow["capex_pct"], 9), round(flow["capex_pct_average"], 9)),
+                         ("usual_capex", 0.3, 0.132))
+        # 7B of the 12B of leases are operating ones (the sheet of the fiscal year's end); 2% more shares when diluted
+        self.assertEqual(dcf["bridge"], {"operating_leases": 7e9, "minority_interest": 1e9, "preferred_stock": 3e9,
+                                         "long_term_investments": 20e9})
+        self.assertEqual((i["net_debt"], i["shares"]), (40e9 - 60e9 - 7e9, 1.02e9))
+
+        def value(growth):
+            return A.dcf_value(i["fcf_start"], growth, i["terminal_growth"], i["discount_rate"]["value"],
+                               i["net_debt"], 1e9 + 3e9, i["shares"])["per_share"]
+
+        self.assertAlmostEqual(dcf["value_per_share"], value(i["growth_1_5"]))
+        self.assertAlmostEqual(value(reverse["implied_growth_1_5"]), doc["price"]["value"], places=6)
+        now = dcf["at_current_capex"]
+        self.assertAlmostEqual(now["fcf_start"], i["fcf_start"] - flow["capex"])
+        self.assertEqual((now["value_per_share"], now["implied_growth_1_5"]), (None, None))
+        self.assertIn(f"(13.2% of revenue on average in FY{LAST - 4}-{FY}, 30.0% in the TTM) |", report)
+        self.assertIn("| Net debt deducted | -27.00B (without 7.00B of operating leases: their rent is in the cash "
+                      "flow) |", report)
+        self.assertIn("At the capex of the TTM the starting cash flow is -11.71B: no DCF.", report)
+
+    def test_the_other_starting_points(self):
+        c = fake_fmp.SCENARIOS["PEAK"]
+        doc, report = run("PEAK", "--fcf-base", "latest")
+        self.well_formed(doc, report)
+        dcf = doc["models"]["dcf"]
+        self.assertEqual((dcf["status"], dcf["inputs"], dcf["at_current_capex"]), ("fcf_not_positive", None, None))
+        self.assertEqual((dcf["cash_flow"]["capex"], dcf["cash_flow"]["capex_pct_average"]), (0.0, None))
+        self.assertIn("The starting cash flow is not positive, so no DCF is computed.\n| Assumption | Value |", report)
+        self.assertIn("| Starting cash flow | -11.71B |", report)
+
+        doc, report = run("PEAK", "--fcf-base", "avg3")
+        self.well_formed(doc, report)
+        flow, inputs = doc["models"]["dcf"]["cash_flow"], doc["models"]["dcf"]["inputs"]
+        self.assertAlmostEqual(flow["reported"], sum(f["freeCashFlow"] for f in c["cf"][-3:]) / 3)
+        self.assertAlmostEqual(flow["sbc"], -sum(f["stockBasedCompensation"] for f in c["cf"][-3:]) / 3)
+        self.assertEqual((flow["capex"], inputs["fcf_start_basis"]), (0.0, "average_3y"))
+        self.assertIn("| Free cash flow, average of the last 3 fiscal years | ", report)
+        with patched("PEAK", cf=[dict(f, stockBasedCompensation=20e9) for f in c["cf"]]):
+            doc, below_zero = run("PEAK", "--fcf-base", "avg3")
+        self.well_formed(doc, below_zero)
+        self.assertEqual(doc["models"]["dcf"]["status"], "fcf_not_positive")
+        self.assertIn("| Free cash flow, average of the last 3 fiscal years | ", below_zero)
+
+        doc, _ = run("PEAK", "--no-ttm")          # the fiscal year, whose own balance sheet is among the five quarters'
+        flow = doc["models"]["dcf"]["cash_flow"]
+        self.assertAlmostEqual(flow["capex"], (0.20 - 0.132) * c["inc"][-1]["revenue"])
+        self.assertEqual(doc["models"]["dcf"]["bridge"]["operating_leases"], 7e9)
+        _, report = run("PEAK", "--years", "1")
+        self.assertIn(f"(20.0% of revenue on average in {FY}, 30.0% in the TTM) |", report)
+
+    def test_capex_that_keeps_its_share_changes_nothing(self):
+        doc, report = run("QTRS")
+        dcf, reverse = doc["models"]["dcf"], doc["models"]["reverse_dcf"]
+        self.assertAlmostEqual(dcf["cash_flow"]["capex"] / dcf["inputs"]["fcf_start"], 0)
+        self.assertAlmostEqual(dcf["at_current_capex"]["value_per_share"], dcf["value_per_share"])
+        self.assertAlmostEqual(dcf["at_current_capex"]["implied_growth_1_5"], reverse["implied_growth_1_5"])
+        self.assertRegex(report, r"\*\*Reverse DCF:\*\* today's price implies ~(\S+) cash flow growth per year .*; "
+                                 r"~\1 at the capex of the TTM\.\n")
+
+    def test_shares_on_another_basis_are_not_dilution(self):
+        """Statements that count the ordinary shares, five to an ADR."""
+        q = copy.deepcopy(fake_fmp.SCENARIOS["PEAK"]["quarters"])
+        for r in q["income-statement"]:
+            r["weightedAverageShsOutDil"] *= 5
+        with patched("PEAK", quarters=q):
+            doc, _ = run("PEAK")
+        self.assertAlmostEqual(doc["models"]["dcf"]["inputs"]["shares"] / 1e9, 1)       # market cap / price
 
 
 # ---------------------------------------------------------------------------- the standard models
