@@ -3,7 +3,7 @@ Offline tests for scripts/facts_report.py, the facts report of v2.0. No API key 
 
     python -m unittest discover -s tests
 
-The report is rendered from the fa-2.0 documents of the synthetic companies in 21 cases (10 companies and the
+The report is rendered from the fa-2.0 documents of the synthetic companies in 22 cases (11 companies and the
 options that change the document). The tests check the sections and their order; that sections 1-4 and the peer
 table are the report of 8c5ceed byte for byte (tests/data holds those tables for 4 cases as that report printed
 them); that no judgement word appears; that ui/i18n.js has a Chinese translation for every text; that the macro
@@ -53,6 +53,7 @@ CASES = {
     "REIT": ["REIT", "--peers", "none"],
     "MDIA": ["MDIA", "--peers", "none"],
     "LAGS": ["LAGS", "--peers", "none"],
+    "SEGS": ["SEGS", "--peers", "none"],
     "QTRS_no-ttm": ["QTRS", "--peers", "none", "--no-ttm"],
     "QUAL_no-market": ["QUAL", "--peers", "none", "--no-market"],
     "BANK_no-market": ["BANK", "--peers", "none", "--no-market"],
@@ -123,6 +124,12 @@ def tables_by_section(text):
     return out
 
 
+def main_tables(text):
+    """The report without what section 1 holds under its table since 2.3.0 (quarters, long record, revenue splits)."""
+    growth, rest = text.split("\n## 2. ", 1)
+    return growth.split("\n### ", 1)[0] + "\n## 2. " + rest
+
+
 def old_tables(name):
     """The tables of sections 1-4 the report of 8c5ceed printed for a case, with its fiscal years moved to the
     synthetic data of today (fake_fmp's last fiscal year is the year before the current one; the files were
@@ -139,6 +146,7 @@ def fmp_texts(doc):
     texts = [c.get(k) for k in ("name", "sector", "industry", "exchange")]
     texts += [(vg.get(k) or {}).get("name") for k in ("industry", "sector")] + [vg.get("exchange")]
     texts += [p.get("name") for p in doc.get("peers") or []]
+    texts += [x["name"] for s in (doc.get("segments") or {}).values() for x in s["lines"]]
     texts += list(dq.get("restricted") or []) + list(dq.get("errors") or []) + [dq.get("route")]
     return sorted({t for t in texts if t}, key=len, reverse=True)
 
@@ -218,7 +226,7 @@ class Report(unittest.TestCase):
         self.assertFalse([n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.level])
 
     def test_every_case_renders_its_sections_in_order(self):
-        self.assertEqual(len(REPORTS), 21)
+        self.assertEqual(len(REPORTS), 22)
         for name, text in REPORTS.items():
             with self.subTest(name):
                 doc, lines = DOCS[name], text.splitlines()
@@ -259,7 +267,7 @@ class Report(unittest.TestCase):
     def test_sections_1_to_4_as_before(self):
         for name in ("QTRS", "BANK", "TRAP"):
             with self.subTest(name):
-                new = {k: v for k, v in tables_by_section(REPORTS[name]).items() if k <= 4}
+                new = {k: v for k, v in tables_by_section(main_tables(REPORTS[name])).items() if k <= 4}
                 self.assertEqual(new, old_tables(name))
         self.assertIn("| TTM |", old_tables("QTRS")[1][0])
         self.assertIn(f"{fy()} | TTM | CAGR |", tables_by_section(REPORTS["QTRS"])[1][0])
@@ -757,7 +765,195 @@ VARIATIONS = {
 }
 
 
+def quarter(i, **values):
+    """Quarter number i of SEGS (-1: the newest one) with other values."""
+    def mutate(f):
+        for k, v in values.items():
+            f["quarters"][k][i] = v
+    return mutate
+
+
+def block(*path, **values):
+    """A block of the document with other values."""
+    def mutate(f):
+        for k in path:
+            f = f[k]
+        f.update(values)
+    return mutate
+
+
+def no_growth(why, previous):
+    """Revenue by business without a comparison with the year before."""
+    def mutate(f):
+        s = f["segments"]["business"]
+        s.update(yoy_status=why, previous=previous, lines=[dict(x, previous=None, yoy=None) for x in s["lines"]])
+    return mutate
+
+
+def lines(n):
+    """Revenue by business in n lines of n, n-1 ... 1 billion, each of them 1.25 times the year before."""
+    return [{"name": f"Line {n + 1 - i}", "revenue": i * 1e9, "previous": i * 0.8e9, "yoy": 0.25,
+             "share": i / (n * (n + 1) / 2)} for i in range(n, 0, -1)]
+
+
+def part(text, heading):
+    """What the report holds under a '### ' heading, up to the next heading."""
+    return re.split(r"\n#", text.split(f"\n### {heading}", 1)[1], maxsplit=1)[0]
+
+
+NOW = f"Q1 {fy(1)}"
+# (mutation of SEGS's document, lines or line parts its report must hold, parts it must not hold)
+RECORD = {
+    "a report date with expectations": (block("next_report", date="2027-01-20"), [
+        "\nNext report: 2027-01-20 (FMP's date, which can still move). Analysts' average for it: EPS 1.23, revenue "
+        "12.30B.\n"], []),
+    "with the EPS alone": (block("next_report", date="2027-01-20", revenue_estimate=None), [
+        "(FMP's date, which can still move). Analysts' average for it: EPS 1.23.\n"], []),
+    "a report date alone": (block("next_report", date="2027-01-20", eps_estimate=None, revenue_estimate=None), [
+        "\nNext report: 2027-01-20 (FMP's date, which can still move).\n"], ["Analysts' average for it"]),
+    "no report date": (lambda f: f.update(next_report=None), ["\nNext report: FMP has no date yet.\n"], []),
+    "a document without the record": (
+        lambda f: f.update(quarters=None, next_report=None, filings=None, long_history=None, segments=None), [],
+        ["Next report", "SEC filings", "\n### ", "No table of", "No revenue by"]),
+    "one filing": (block("filings", quarterly=None, results=None, all=None, annual={
+        "form": "20-F", "date": "2026-03-28", "url": "https://www.sec.gov/x.htm"}), [
+            "\nSEC filings: [20-F](https://www.sec.gov/x.htm) of 2026-03-28.\n"], []),
+    "no filing": (block("filings", annual=None, quarterly=None, results=None, all=None), [], ["SEC filings"]),
+    "half-years": (block("quarters", basis="half_years", withheld=["gross_margin"]), [
+        "\n### Last 8 half-years\n",
+        "The EPS the company announced was above the analysts' average in 6 of 8 half-years, its revenue in 6 of 8. ",
+        "Gross margin is left out: it jumps from one half-year to the next while"], ["quarters\n"]),
+    "an ADR's announcements": (block("data_quality", fx={
+        "from": "TWD", "to": "USD", "rate": 0.031, "date": "2026-12-21", "history": True}), [
+            "Announced EPS is often adjusted: compare it with the analysts' average, not with the diluted EPS. FMP "
+            "gives both in USD at the exchange rates of the time.\n"], []),
+    "no expected revenue": (block("quarters", revenue_estimate=[None] * 8), [
+        "was above the analysts' average in 6 of 8 quarters. Announced EPS is often adjusted"], ["its revenue"]),
+    "nothing announced": (block("quarters", eps_announced=[None] * 8, revenue_announced=[None] * 8), [],
+                          ["The EPS the company announced"]),
+    "a gain in the announced EPS": (
+        quarter(-1, eps_diluted=9.11, eps_announced=9.11, eps_estimate=2.87, non_operating_share=0.707), [
+            f"The announced EPS of these quarters includes items outside operating income, which analysts do not "
+            f"usually forecast (their share of the pre-tax profit in brackets): {NOW} (70.7%).\n"], []),
+    "a business sold": (quarter(-1, revenue_yoy=-0.512), [
+        f"Revenue changed abruptly in {NOW} (-51.2%): see in the filing whether a business was bought, sold or spun "
+        f"off, because FMP does not always restate the quarters before.\n"], []),
+    "quarters that do not add up": (block("quarters", sum_gaps=[
+        {"fy": fy(), "field": "revenue", "periods": 40.5e9, "annual": 37.4e9},
+        {"fy": fy(-1), "field": "fcf", "periods": 5e9, "annual": 6e9}]), [
+            f"The quarters add up to another figure than the annual statement: {fy()} revenue (40.50B against 37.40B), "
+            f"{fy(-1)} free cash flow (5.00B against 6.00B). One of the two was restated, or FMP counts an item in one "
+            f"of them alone, so there is no growth rate where revenue differs.\n"], []),
+    "a profit that does not add up": (block("quarters", sum_gaps=[
+        {"fy": fy(), "field": "operating_income", "periods": 5e9, "annual": 6e9},
+        {"fy": fy(), "field": "net_income", "periods": 3e9, "annual": 4e9}]), [
+            f"{fy()} operating income (5.00B against 6.00B), {fy()} net income (3.00B against 4.00B). One of the two "
+            f"was restated, or FMP counts an item in one of them alone.\n"], []),
+    "no interim statements": (block("quarters", status="unavailable", period=[]), [
+        "\n- No table of the last quarters: FMP has no interim statements for this company.\n"], ["### Last"]),
+    "irregular interim statements": (block("quarters", status="irregular", period=[]), [
+        "\n- No table of the last quarters: FMP's interim statements do not follow each other at regular "
+        "intervals.\n"], ["### Last"]),
+    "a record without a fall": (block("long_history", revenue=[1e10 * 1.1 ** i for i in range(11)]), [
+        "\nRevenue rose in every year.\n", f"| Revenue | 10.00B | 25.94B | 10.0% | 10.00B ({fy(-10)}) | 16.11B | "],
+        ["Revenue fell in"]),
+    "years of negative cash flow": (block("long_history", fcf=[-1e9, 2e9, 3e9, -2e9] + [4e9] * 7), [
+        f"\nFree cash flow was negative in {fy(-10)}, {fy(-7)}.\n",
+        f"| Free cash flow | -1.00B | 4.00B | n/a | -2.00B ({fy(-7)}) | 4.00B | 4.00B ("], []),
+    "another share count": (block("long_history", per_share_from=fy(-6), withheld=["gross_margin"]), [
+        f"\nEPS and shares are left out: a listing, a merger or a stock split changed the share count before "
+        f"{fy(-6)}.\n",
+        "\nGross margin is left out: it jumps from one year to the next while the operating margin does not, so FMP "
+        "seems to sort costs differently in them.\n"], []),
+    "a list that lacks lines": (block("segments", "business", covered=0.95), [
+        "\n| Not in FMP's list | n/a | 2.29B | n/a | 5.0% |\n"], []),
+    "nine lines": (block("segments", "business", lines=lines(9)), ["\n| Line 9 | 800.00M | 1.00B | 25.0% | 2.2% |\n"],
+                   ["smaller lines"]),
+    "ten lines": (block("segments", "business", lines=lines(10)), [
+        "\n| Line 8 | 2.40B | 3.00B | 25.0% | 5.5% |\n| 2 smaller lines together | 2.40B | 3.00B | 25.0% | 5.5% |\n"],
+        ["| Line 9 |"]),
+    "a list of the year before": (block("segments", "business", period=fy(-1), previous=fy(-2)), [
+        f"\n### Revenue by business, {fy(-1)}\n| Line | {fy(-2)} | {fy(-1)} | YoY | Share |\n",
+        f"\nFMP does not have this split for {fy()} yet.\n"], []),
+    "a new name": (lambda f: f["segments"]["business"]["lines"][1].update(name="XBOX", previous=None, yoy=None), [
+        "\n| XBOX | n/a | 13.05B | n/a | 30.0% |\n",
+        f"\nNot in FMP's list for {fy(-1)} under the same name: XBOX.\n"], []),
+    "no list to compare with": (no_growth("no_list", None), [
+        f"\n### Revenue by business, {fy()}\n| Line | {fy()} | Share |\n",
+        "\nFMP has no list of the year before, so there is no growth per line.\n"], ["under the same name"]),
+    "an earlier list that does not add up": (no_growth("other_total", fy(-1)), [
+        f"\n### Revenue by business, {fy()}\n| Line | {fy()} | Share |\n",
+        f"\nFMP's list for {fy(-1)} does not add up to that year's revenue, so there is no growth per line.\n"], []),
+    "regrouped lines": (no_growth("regrouped", fy(-1)), [
+        f"\nThe lines of {fy(-1)} are different ones, so there is no growth per line.\n"], ["under the same name"]),
+    **{f"no split: {status}": (block("segments", "region", status=status, period=fy(-2), covered=0.623, lines=[]), [
+        f"\n- No revenue by region: {why.format(period=fy(-2), covered='62.3%')}. The notes of the annual report say "
+        f"how the company splits it.\n"], ["### Revenue by region", "No revenue by business"])
+       for status, why in R.SPLIT_PROBLEMS.items()},
+}
+
+
 class StatusCodes(unittest.TestCase):
+    def test_the_record_around_the_main_tables_in_words(self):
+        for name, (mutate, expected, absent) in RECORD.items():
+            with self.subTest(name):
+                doc = copy.deepcopy(DOCS["SEGS"])
+                mutate(doc)
+                text = R.render(doc)
+                for piece in expected:
+                    self.assertIn(piece, text)
+                for piece in absent:
+                    self.assertNotIn(piece, text)
+                self.assertEqual(judgements(text, doc), [])
+                self.assertEqual(untranslated(text, doc), [])
+                self.assertNotIn("None", text)
+        schema = json.loads((ROOT / "contracts" / "fa-2.0.schema.json").read_text(encoding="utf-8"))
+        split = schema["$defs"]["split"]["properties"]
+        self.assertEqual(set(split["status"]["enum"]), {"ok", *R.SPLIT_PROBLEMS})
+        self.assertEqual(set(split["yoy_status"]["enum"]), {"ok", *R.NO_SPLIT_YOY})
+
+    def test_rows_that_are_left_out(self):
+        def tables(mutate):
+            doc = copy.deepcopy(DOCS["SEGS"])
+            mutate(doc)
+            text = R.render(doc)
+            return part(text, "Last 8 quarters"), part(text, "Long record")
+        rows = ("| Gross margin |", "| EPS (diluted) |", "| Diluted shares |")
+        for mutate, recent, long in (
+                (lambda f: None, [True, True, False], [True, True, True]),
+                (block("quarters", withheld=["gross_margin"]), [False, True, False], [True, True, True]),
+                (block("long_history", withheld=["gross_margin"], per_share_from=fy(-6)), [True, True, False],
+                 [False, False, False]),
+                (block("company", kind="financial", not_meaningful=["gross_margin", "fcf"]), [False, True, False],
+                 [False, True, True])):
+            got = [[row in t for row in rows] for t in tables(mutate)]
+            self.assertEqual(got, [recent, long])
+        # a bank's gross margin means little anyway: no sentence on why it is not there
+        def bank(f):
+            for b in ("quarters", "long_history"):
+                f[b]["withheld"] = ["gross_margin"]
+            f["company"].update(kind="financial", not_meaningful=["gross_margin", "fcf"])
+            f["long_history"]["fcf"][0] = -1e9
+        for t in tables(bank):
+            self.assertNotIn("Gross margin", t)
+            self.assertNotIn("ree cash flow", t)
+
+    def test_when_a_quarter_is_pointed_out(self):
+        def notes(mutate, words):
+            doc = copy.deepcopy(DOCS["SEGS"])
+            mutate(doc)
+            return words in R.render(doc)
+        gain = dict(eps_diluted=2.21, eps_announced=2.21, eps_estimate=2.0, non_operating_share=0.16)
+        for change, shown in (({}, True), ({"eps_diluted": 2.19, "eps_announced": 2.19}, False),     # 9.5% above
+                              ({"non_operating_share": 0.15}, False), ({"non_operating_share": -0.16}, True),
+                              ({"eps_diluted": 2.31}, False), ({"eps_estimate": None}, False)):  # adjusted; no average
+            self.assertEqual(notes(quarter(-1, **dict(gain, **change)), "The announced EPS of these"), shown, change)
+        for before, now, shown in ((0.16, -0.20, False), (0.16, -0.21, True), (0.10, 0.50, False), (0.10, 0.51, True),
+                                   (None, 3.0, False), (0.16, None, False)):
+            def mutate(f):
+                f["quarters"]["revenue_yoy"][-2:] = [before, now]
+            self.assertEqual(notes(mutate, "Revenue changed abruptly in"), shown, (before, now))
+
     def test_variations_render_in_words(self):
         for name, (mutate, expected) in VARIATIONS.items():
             with self.subTest(name):

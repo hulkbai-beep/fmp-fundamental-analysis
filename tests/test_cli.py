@@ -6,7 +6,7 @@ Offline tests of the command line (scripts/analyze.py and the scripts/facts.py c
 
 v2.0 writes one document, fa-2.0: --json, --facts and the deprecated --contract all write it, stdout is the
 report alone (facts_report.py, tested in test_facts_report.py) and notes go to stderr. Without peers and
---macro an analysis makes 15 API calls; --macro also fetches the returns and the Treasury curve 3M and 1Y ago
+--macro an analysis makes 18 API calls; --macro also fetches the returns and the Treasury curve 3M and 1Y ago
 for its section. The page gets the same document and report, and beside them its price chart's daily bars (one
 more API call, made only for the page) and its price ranges (ui/price_range.py, tested in test_price_range.py).
 """
@@ -38,7 +38,8 @@ from test_facts import SAVED, text, validate, without_added  # noqa: E402
 REPORT = "# QUAL - the report as report.render() returns it"
 # of QTRS, whose quarterly statements are in the plan like its annual ones
 DEFAULT_CALLS = {"profile": 1, "quote": 1, "income-statement": 2, "balance-sheet-statement": 2,
-                 "cash-flow-statement": 2, "analyst-estimates": 1, "earnings": 1, "historical-price-eod/light": 1,
+                 "cash-flow-statement": 2, "revenue-product-segmentation": 1, "revenue-geographic-segmentation": 1,
+                 "sec-filings-search/symbol": 1, "analyst-estimates": 1, "earnings": 1, "historical-price-eod/light": 1,
                  "treasury-rates": 1, "market-risk-premium": 1, "historical-sector-pe": 1, "historical-industry-pe": 1}
 MACRO_CALLS = dict(DEFAULT_CALLS, **{"treasury-rates": 3, "historical-price-eod/light": 2,
                                      "historical-sector-performance": 1, "historical-industry-performance": 1,
@@ -168,15 +169,21 @@ class Outputs(unittest.TestCase):
 
 
 class Calls(unittest.TestCase):
-    def test_the_default_analysis_makes_15_calls(self):
+    def test_the_default_analysis_makes_18_calls(self):
         client, log = recording_client()
         with mock.patch.object(A, "FMPClient", client):
             r = A.analyze(A.parse_args(["QTRS", "--peers", "none"]))
-        self.assertEqual((len(log), r["meta"]["network_calls"]), (15, 15))
+        self.assertEqual((len(log), r["meta"]["network_calls"]), (18, 18))
         self.assertEqual(dict(collections.Counter(e for e, _ in log)), DEFAULT_CALLS)
         self.assertEqual([p["symbol"] for e, p in log if e == "historical-price-eod/light"], ["QTRS"])  # no SPY
-        # eight quarters: the four before a quarter whose cash flow statement FMP does not have yet
-        self.assertEqual({p["limit"] for e, p in log if p.get("period") == "quarter"}, {8})
+        # twelve quarters: the eight shown and those a year before the first four; eight balance sheets, for the TTM
+        # before a quarter whose cash flow statement FMP does not have yet; eleven fiscal years, for the long record
+        limits = {(p["period"], e.split("-")[0]): p["limit"] for e, p in log if e.endswith("-statement")}
+        self.assertEqual(limits, {("quarter", "income"): 12, ("quarter", "cash"): 12, ("quarter", "balance"): 8,
+                                  ("annual", "income"): 11, ("annual", "cash"): 11, ("annual", "balance"): 11})
+        filings = next(p for e, p in log if e == "sec-filings-search/symbol")
+        days = [dt.date.fromisoformat(filings[k]) for k in ("from", "to")]
+        self.assertEqual((filings["page"], filings["limit"], (days[1] - days[0]).days), (0, 500, 400))
         points = r["market"]["rates"]["points"]
         self.assertEqual([k for k, v in points.items() if v], ["now", "1M ago"])
         self.assertNotIn("returns", r["market"]["sector"])
@@ -190,32 +197,55 @@ class Calls(unittest.TestCase):
         statements = ("income-statement", "balance-sheet-statement", "cash-flow-statement")
         self.assertEqual(dict(collections.Counter(e for e, _ in log)),
                          dict(DEFAULT_CALLS, **{e: 3 for e in statements}))
-        self.assertEqual(r["meta"]["restricted"], sorted(f"{e} (period=quarter, limit=8)" for e in statements))
+        self.assertEqual(r["meta"]["restricted"], ["balance-sheet-statement (period=quarter, limit=8)",
+                                                   "cash-flow-statement (period=quarter, limit=12)",
+                                                   "income-statement (period=quarter, limit=12)"])
         self.assertIsNone(r["ttm"])
+        self.assertEqual(r["quarters"], {"status": "unavailable", "rows": []})
 
     def test_a_plan_that_stops_at_five_quarters(self):
-        """The shorter history is enough for the TTM and leaves no note."""
+        """The shorter history is enough for the TTM and leaves no note; the table of the last quarters has five."""
         client, _ = recording_client()
 
         class FiveQuarters(client):
             def _fetch(self, endpoint, params):
-                if params.get("limit") == 8:
+                if params.get("period") == "quarter" and params["limit"] > 5:
                     raise RestrictedEndpoint(f"{endpoint}: not included in your plan (limit)")
                 return super()._fetch(endpoint, params)
         with mock.patch.object(A, "FMPClient", FiveQuarters):
             r = A.analyze(A.parse_args(["QTRS", "--peers", "none"]))
         self.assertEqual((r["ttm"]["ttm_basis"], r["meta"]["restricted"]), ("quarters", []))
+        with mock.patch.object(A, "FMPClient", FiveQuarters):
+            r = A.analyze(A.parse_args(["SEGS", "--peers", "none"]))
+        self.assertEqual([len(r["quarters"]["rows"]), [q["revenue_yoy"] is None for q in r["quarters"]["rows"]]],
+                         [5, [True] * 4 + [False]])
+
+    def test_a_plan_that_stops_at_five_fiscal_years(self):
+        """The main tables are the same; there is no long record, and no note about it."""
+        class FiveYears(fake_fmp.FakeClient):
+            def _fetch(self, endpoint, params):
+                if params.get("period") == "annual" and endpoint.endswith("-statement") and params["limit"] > 5:
+                    raise RestrictedEndpoint(f"{endpoint}: not included in your plan (limit)")
+                return super()._fetch(endpoint, params)
+        results = []
+        for client in (fake_fmp.FakeClient, FiveYears):
+            with mock.patch.object(A, "FMPClient", client):
+                results.append(A.analyze(A.parse_args(["SEGS", "--peers", "none"])))
+        full, five = results
+        self.assertEqual((full["years"], full["cagr"], full["dcf"]), (five["years"], five["cagr"], five["dcf"]))
+        self.assertEqual((five["long_history"], five["meta"]["restricted"]), ({"status": "not_longer", "rows": []}, []))
+        self.assertEqual(len(full["long_history"]["rows"]), 11)
 
     def test_macro_still_fetches_the_returns_and_the_full_treasury_curve(self):
         client, log = recording_client()
         with mock.patch.object(A, "FMPClient", client), mock.patch.object(A.R, "render", return_value=REPORT) as rd:
             doc, report = A.run(A.parse_args(["QTRS", "--peers", "none", "--macro"]))
         self.assertEqual(dict(collections.Counter(e for e, _ in log)), MACRO_CALLS)
-        self.assertEqual(len(log), 26)
+        self.assertEqual(len(log), 29)
         self.assertEqual(sorted(p["symbol"] for e, p in log if e == "historical-price-eod/light"), ["QTRS", "SPY"])
         self.assertEqual(report, REPORT)
         (f,), kw = rd.call_args
-        self.assertEqual((f, kw["calls"]), (doc, (26, 0)))
+        self.assertEqual((f, kw["calls"]), (doc, (29, 0)))
         md = kw["macro_md"]
         self.assertTrue(md.startswith("### Treasury yields"))
         for part in ("1M ago (", "3M ago (", "1Y ago (", "### Policy rate", "### Price performance",
@@ -228,7 +258,7 @@ class Calls(unittest.TestCase):
                 mock.patch.object(A.R, "render", return_value=REPORT) as rd:
             doc, report = A.run(A.parse_args(["QTRS", "--peers", "none"]))
         self.assertEqual(report, REPORT)
-        rd.assert_called_once_with(doc, macro_md=None, calls=(15, 0))
+        rd.assert_called_once_with(doc, macro_md=None, calls=(18, 0))
         self.assertEqual(validate(doc), [])
 
 

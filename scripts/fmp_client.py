@@ -65,6 +65,9 @@ TTL_BY_ENDPOINT = {
     "balance-sheet-statement": 7 * DAY,
     "cash-flow-statement": 7 * DAY,
     "cash-flow-statement-as-reported": 7 * DAY,
+    "revenue-product-segmentation": 7 * DAY,
+    "revenue-geographic-segmentation": 7 * DAY,
+    "sec-filings-search/symbol": DAY // 4,  # the filings of a report come in over the day
     "key-metrics": 7 * DAY,
     "ratios": 7 * DAY,
     "financial-growth": 7 * DAY,
@@ -130,6 +133,14 @@ def _is_cert_error(exc):
     reason = getattr(exc, "reason", exc)
     return isinstance(reason, (ssl.SSLCertVerificationError, ssl.CertificateError)) or \
         "CERTIFICATE_VERIFY_FAILED" in str(reason)
+
+
+def iso_day(text):
+    """The day of one of FMP's dates (YYYY-MM-DD, with or without a time after it), or None."""
+    try:
+        return dt.date.fromisoformat(str(text)[:10])
+    except ValueError:
+        return None
 
 
 # Days between a period's end and the report on it: a quarter is reported 10 to 90 days after it ends, so a report
@@ -335,7 +346,8 @@ class FMPClient:
         return data or None
 
     def statements(self, kind, symbol, period="annual", limit=5, optional=False, reported=None):
-        """kind: 'income-statement' | 'balance-sheet-statement' | 'cash-flow-statement'.
+        """kind: 'income-statement' | 'balance-sheet-statement' | 'cash-flow-statement', or another list with one
+        row per period (the revenue segmentation, of which FMP gives every year whatever the limit).
         Returns rows sorted oldest -> newest. Falls back to limit=5 if a longer
         history is restricted by the plan. reported: the day of the company's latest earnings report; a cached
         answer that does not reach the period reported that day is asked for again (see period_missing)."""
@@ -391,11 +403,15 @@ PROBES = [
     ("profile", {}),
     ("quote", {}),
     ("income-statement", {"period": "annual", "limit": 5}),
-    ("income-statement", {"period": "annual", "limit": 10}),
-    ("income-statement", {"period": "quarter", "limit": 4}),
+    ("income-statement", {"period": "annual", "limit": 11}),
+    ("income-statement", {"period": "quarter", "limit": 12}),
     ("balance-sheet-statement", {"period": "annual", "limit": 5}),
     ("cash-flow-statement", {"period": "annual", "limit": 5}),
     ("cash-flow-statement-as-reported", {"period": "annual", "limit": 5}),
+    ("revenue-product-segmentation", {"period": "annual"}),
+    ("revenue-geographic-segmentation", {"period": "annual"}),
+    ("sec-filings-search/symbol", {"page": 0, "limit": 100}),
+    ("financial-reports-dates", {}),
     ("historical-price-eod/light", {}),
     ("stock-peers", {}),
     ("analyst-estimates", {"period": "annual", "page": 0, "limit": 10}),
@@ -478,7 +494,7 @@ def _cmd_check(symbol, peek=False):
     try:
         for ep, params in PROBES:
             label = " ".join(f"{k}={v}" for k, v in params.items() if k != "page")
-            if ep.startswith("historical-price"):
+            if ep.startswith(("historical-price", "sec-filings")):
                 params = dict(params, **{"from": dates["month_ago"], "to": dates["today"]})
                 label = "last 30 days"
             result, detail = _probe(client, ep, dict(params, symbol=symbol))

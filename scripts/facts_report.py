@@ -49,8 +49,14 @@ HISTORY_PROBLEMS = {
                    "stock split the prices do not reflect)"),
     "no_fx_rate": "The statements are in another currency than the price and FMP has no exchange rate",
 }
-# Items outside operating income of more than this share of the pre-tax profit: the P/E on operating profit is shown.
+# Items outside operating income of more than this share of the pre-tax profit: the P/E on operating profit is shown,
+# and a quarter is named when they are in its announced EPS and that is more than EPS_GAP off the analysts' average.
 NON_OPERATING_SHARE = 0.15
+EPS_GAP = 0.10
+# A quarter's revenue growth below the first, or above the growth of the quarter before by more than the second: a
+# business may have been bought, sold or spun off.
+REVENUE_FALL, REVENUE_JUMP = -0.20, 0.40
+SPLIT_LINES, WHOLE = 8, 0.98  # lines of a revenue split shown (the smaller ones are added up); all of the revenue
 # A tax rate outside these is a one-time tax item: the P/E on operating profit takes the standard rate (analyze.py).
 USUAL_TAX_RATES, STANDARD_TAX_RATE = (0.0, 0.5), 0.21
 # Why the forward P/E's history uses diluted EPS for the reported years (valuation.forward_band.eps_history.reason).
@@ -63,6 +69,24 @@ EPS_REASONS = {
     "off_estimate": ("the quarterly EPS the company announced does not add up to the analysts' figure for the last "
                      "reported year"),
 }
+# The statement figures named in quarters.sum_gaps, and why a revenue split is not shown (segments.*.status).
+STATEMENT_NAMES = {"revenue": "revenue", "operating_income": "operating income", "net_income": "net income",
+                   "fcf": "free cash flow"}
+SPLIT_PROBLEMS = {
+    "unavailable": "FMP has none for this company",
+    "stale": "the newest one FMP has is of {period}",
+    "one_line": "FMP's list has one line only",
+    "partial": "FMP's list covers {covered} of the revenue",
+    "overlap": "lines of FMP's list overlap (they add up to {covered} of the revenue)",
+    "same_as_business": "FMP's list repeats the one by business",
+}
+NO_SPLIT_YOY = {  # segments.*.yoy_status, in words
+    "no_list": "FMP has no list of the year before, so there is no growth per line.",
+    "other_total": "FMP's list for {period} does not add up to that year's revenue, so there is no growth per line.",
+    "regrouped": "The lines of {period} are different ones, so there is no growth per line.",
+}
+INTERIM_PROBLEMS = {"unavailable": "FMP has no interim statements for this company",
+                    "irregular": "FMP's interim statements do not follow each other at regular intervals"}
 GROWTH_SOURCES = {"user": "user input", "revenue_cagr_clamped_0_15": "historical revenue CAGR, clamped to 0-15%",
                   "default_5pct": "default (no usable revenue history)"}
 DCF_SKIPS = {
@@ -194,6 +218,13 @@ def periods(f):
     return out
 
 
+def rows_of(block):
+    """A block of columns (quarters, long_history) as one dict per period, oldest first."""
+    n = len(get(block, "period") or [])
+    cols = {k: col for k, col in (block or {}).items() if isinstance(col, list) and len(col) == n}
+    return [{k: col[i] for k, col in cols.items()} for i in range(n)]
+
+
 def price_text(f):
     px = f.get("price") or {}
     return per_share(px.get("value")) + (f" {px['currency']}" if px.get("currency") else "")
@@ -216,6 +247,7 @@ def header(f):
                (f" + TTM to {txt(ttm.get('end'))}{halves}" if ttm else " (TTM unavailable: using last fiscal year)") +
                f". Valuation uses {per.get('valuation_basis') or 'n/a'} figures. As of {f.get('as_of') or 'n/a'}.")
     out.append(f"Method version {txt(f.get('method_version'))}.")
+    out += [line for line in (_next_report(f), _filings(f)) if line]
     awaited = get(f, "data_quality", "cash_flow_awaited")
     if awaited:
         used = f.get("statements_through") or ""
@@ -237,8 +269,173 @@ def header(f):
     return out
 
 
+def _next_report(f):
+    if f.get("quarters") is None:  # saved by a version that did not look for it
+        return None
+    n = f.get("next_report")
+    if not n:
+        return "Next report: FMP has no date yet."
+    average = [f"{name} {fmt(n[k])}" for name, k, fmt in (
+        ("EPS", "eps_estimate", per_share), ("revenue", "revenue_estimate", money)) if n.get(k) is not None]
+    return f"Next report: {txt(n.get('date'))} (FMP's date, which can still move)." + \
+        (f" Analysts' average for it: {', '.join(average)}." if average else "")
+
+
+def _filings(f):
+    """The company's SEC filings as links; the page opens addresses on www.sec.gov alone."""
+    links = f.get("filings") or {}
+    out = [f"[{x['form']}]({x['url']}) of {x['date']}{what}" for k, what in (
+        ("annual", ""), ("quarterly", ""), ("results", " with the latest results")) for x in [links.get(k)] if x]
+    if links.get("all"):
+        out.append(f"[all filings]({links['all']})")
+    return f"SEC filings: {', '.join(out)}." if out else None
+
+
+def _means_little(f, k):
+    return k in (get(f, "company", "not_meaningful") or [])
+
+
+def _gross_margin_note(block, f, one):
+    """Why the quarters or the long record have no gross margin; [] when they have one or it means little."""
+    if "gross_margin" not in (block.get("withheld") or []) or _means_little(f, "gross_margin"):
+        return []
+    return [f"Gross margin is left out: it jumps from one {one} to the next while the operating margin does not, so "
+            f"FMP seems to sort costs differently in them."]
+
+
+def _quarter_notes(f, q, rows, one):
+    """The sentences under the table of the last quarters (or half-years, `one` of them)."""
+    def above(announced, average):
+        pairs = [(r[announced], r[average]) for r in rows if None not in (r[announced], r[average])]
+        return f"in {sum(a > b for a, b in pairs)} of {len(pairs)}" if pairs else None
+    out, eps, revenue = [], above("eps_announced", "eps_estimate"), above("revenue_announced", "revenue_estimate")
+    rates = "" if not get(f, "data_quality", "fx") else \
+        f" FMP gives both in {txt(get(f, 'price', 'currency'))} at the exchange rates of the time."
+    if eps:
+        out.append(f"The EPS the company announced was above the analysts' average {eps} {one}s" +
+                   (f", its revenue {revenue}" if revenue else "") + ". Announced EPS is often adjusted: compare it "
+                   f"with the analysts' average, not with the diluted EPS.{rates}")
+    # the announced EPS holds everything when it is the diluted EPS (converted ones are not at the same rate)
+    gains = [f"{r['label']} ({pct(r['non_operating_share'])})" for r in rows
+             if not rates and None not in (r["eps_announced"], r["eps_estimate"], r["eps_diluted"])
+             and round(r["eps_announced"], 2) == round(r["eps_diluted"], 2)
+             and abs(r["non_operating_share"] or 0) > NON_OPERATING_SHARE
+             and abs(r["eps_announced"] - r["eps_estimate"]) > EPS_GAP * abs(r["eps_estimate"])]
+    if gains:
+        out.append(f"The announced EPS of these {one}s includes items outside operating income, which analysts do not "
+                   f"usually forecast (their share of the pre-tax profit in brackets): {', '.join(gains)}.")
+    moves = [f"{b['label']} ({pct(b['revenue_yoy'])})" for a, b in zip([{}] + rows, rows)
+             if b["revenue_yoy"] is not None and (b["revenue_yoy"] < REVENUE_FALL or a.get("revenue_yoy") is not None
+                                                  and b["revenue_yoy"] - a["revenue_yoy"] > REVENUE_JUMP)]
+    if moves:
+        out.append(f"Revenue changed abruptly in {', '.join(moves)}: see in the filing whether a business was bought, "
+                   f"sold or spun off, because FMP does not always restate the {one}s before.")
+    gaps = q.get("sum_gaps") or []
+    if gaps:
+        what = [f"{txt(g.get('fy'))} {STATEMENT_NAMES.get(g.get('field'), g.get('field'))} "
+                f"({money(g.get('periods'))} against {money(g.get('annual'))})" for g in gaps]
+        out.append(f"The {one}s add up to another figure than the annual statement: {', '.join(what)}. One of the two "
+                   f"was restated, or FMP counts an item in one of them alone" +
+                   (", so there is no growth rate where revenue differs." if any(
+                       g.get("field") == "revenue" for g in gaps) else "."))
+    return out + _gross_margin_note(q, f, one)
+
+
+def quarters_table(f):
+    """The last eight quarters (or half-years), and what the company announced beside the analysts' average."""
+    q = f.get("quarters") or {}
+    rows, one = rows_of(q), "half-year" if q.get("basis") == "half_years" else "quarter"
+    if not rows:
+        return []
+    for r in rows:
+        r["label"] = txt(r.get("period"))
+        r["eps_pair"] = "n/a" if r["eps_announced"] is None else \
+            f"{per_share(r['eps_announced'])} / {per_share(r['eps_estimate'])}"
+        r["revenue_gap"] = None if r["revenue_announced"] is None or not (r["revenue_estimate"] or 0) > 0 else \
+            r["revenue_announced"] / r["revenue_estimate"] - 1
+    spec = [(label, k, fmt, False) for label, k, fmt in (
+        ("Revenue", "revenue", money), ("Revenue YoY", "revenue_yoy", pct), ("Gross margin", "gross_margin", pct),
+        ("Operating margin", "operating_margin", pct), ("EPS (diluted)", "eps_diluted", per_share),
+        ("Free cash flow", "fcf", money), ("EPS announced / analysts' average", "eps_pair", txt),
+        ("Revenue against the analysts' average", "revenue_gap", pct))
+            if k not in (q.get("withheld") or []) and not _means_little(f, k)]
+    notes = _quarter_notes(f, q, rows, one)
+    return [f"\n### Last {len(rows)} {one}s",
+            table(["Metric"] + [r["label"] for r in rows], metric_rows(rows, spec))] + ([""] + notes if notes else [])
+
+
+def long_table(f):
+    """The long record: up to eleven fiscal years, one row per measure."""
+    h = f.get("long_history") or {}
+    rows, left_out = rows_of(h), list(h.get("withheld") or [])
+    if len(rows) < 2:
+        return []
+    if h.get("per_share_from"):
+        left_out += ["eps_diluted", "shares_diluted"]
+    first, last, lines = rows[0], rows[-1], []
+    for label, k, fmt, grows in (
+            ("Revenue", "revenue", money, True), ("Operating income", "operating_income", money, True),
+            ("EPS (diluted)", "eps_diluted", per_share, True), ("Free cash flow", "fcf", money, True),
+            ("Diluted shares", "shares_diluted", money, True), ("Gross margin", "gross_margin", pct, False),
+            ("Operating margin", "operating_margin", pct, False), ("ROE", "roe", pct, False),
+            ("ROIC (after tax)", "roic", pct, False)):
+        found = [(r[k], txt(r["period"])) for r in rows if r[k] is not None]
+        if not found or k in left_out or _means_little(f, k):
+            continue
+        a, b = first[k], last[k]
+        growth = (b / a) ** (1 / (len(rows) - 1)) - 1 if None not in (a, b) and a > 0 and b > 0 else None
+        low, high = min(found, key=lambda x: x[0]), max(found, key=lambda x: x[0])
+        lines.append([label, fmt(a), fmt(b), pct(growth) if grows else "", f"{fmt(low[0])} ({low[1]})",
+                      fmt(median([v for v, _ in found])), f"{fmt(high[0])} ({high[1]})"])
+    fell = [txt(b["period"]) for a, b in zip(rows, rows[1:])
+            if None not in (a["revenue"], b["revenue"]) and b["revenue"] < a["revenue"]]
+    burnt = [txt(r["period"]) for r in rows if r["fcf"] is not None and r["fcf"] < 0]
+    notes = [f"Revenue fell in {', '.join(fell)}." if fell else "Revenue rose in every year."]
+    if burnt and not _means_little(f, "fcf"):
+        notes.append(f"Free cash flow was negative in {', '.join(burnt)}.")
+    if h.get("per_share_from"):
+        notes.append(f"EPS and shares are left out: a listing, a merger or a stock split changed the share count "
+                     f"before {h['per_share_from']}.")
+    names = [txt(r["period"]) for r in (first, last)]
+    return [f"\n### Long record, {names[0]} to {names[1]}",
+            table(["Metric"] + names + ["CAGR", "Lowest", "Median", "Highest"], lines), ""] + notes + \
+        _gross_margin_note(h, f, "year")
+
+
+def split_table(f, by):
+    """Revenue by business or by region of the newest fiscal year FMP has it for."""
+    s = get(f, "segments", by) or {}
+    lines = s.get("lines") or []
+    if s.get("status") != "ok" or not lines:
+        return []
+    period, before = txt(s.get("period")), s.get("previous") if any(x.get("previous") for x in lines) else None
+    small = lines[SPLIT_LINES:] if len(lines) > SPLIT_LINES + 1 else []
+    rows = [(one_line(x.get("name")), x) for x in lines[:len(lines) - len(small)]]
+    if small:
+        rest = {k: sum(x[k] for x in small) if all(x.get(k) is not None for x in small) else None
+                for k in ("revenue", "previous", "share")}
+        rest["yoy"] = rest["revenue"] / rest["previous"] - 1 if (rest["previous"] or 0) > 0 else None
+        rows.append((f"{len(small)} smaller lines together", rest))
+    if s.get("covered") is not None and s["covered"] < WHOLE:
+        missing = 1 - s["covered"]
+        rows.append(("Not in FMP's list", {"revenue": sum(x["revenue"] for x in lines) / s["covered"] * missing,
+                                           "share": missing}))
+    columns = [(before, "previous", money)] * bool(before) + [(period, "revenue", money)] + \
+        [("YoY", "yoy", pct)] * bool(before) + [("Share", "share", pct)]
+    out = [f"\n### Revenue by {by}, {period}", table(["Line"] + [head for head, _, _ in columns], [
+        [name] + [fmt(x.get(k)) for _, k, fmt in columns] for name, x in rows])]
+    last = (get(f, "statements", "period") or [None])[-1]
+    why = NO_SPLIT_YOY.get(s.get("yoy_status"))
+    unmatched = [name for name, x in rows[:len(lines) - len(small)] if x.get("previous") is None] if before else []
+    notes = ([why.format(period=txt(s.get("previous")))] if why else []) + \
+        ([f"Not in FMP's list for {before} under the same name: {'; '.join(unmatched)}."] if unmatched else []) + \
+        ([f"FMP does not have this split for {last} yet."] if last and period != last else [])
+    return out + ([""] + notes if notes else [])
+
+
 def statement_sections(f):
-    """Sections 1-4: the same tables, rows and formatting as the reports before v2.0."""
+    """Sections 1-4: the same tables, rows and formatting as the reports before v2.0, and in section 1 the record
+    around them (quarters, long record, revenue by business and by region)."""
     ps = periods(f)
     heads = [p["label"] for p in ps]
     g = f.get("growth") or {}
@@ -259,6 +456,7 @@ def statement_sections(f):
         ("Free cash flow", "fcf", money, pct(cg.get("fcf"))),
         ("Diluted shares", "shares_diluted", money, pct(cg.get("shares"))),
     ])))
+    out += quarters_table(f) + long_table(f) + split_table(f, "business") + split_table(f, "region")
 
     out.append("\n## 2. Profitability & returns")
     out.append(table(["Metric"] + heads, metric_rows(ps, [
@@ -742,6 +940,14 @@ def data_notes(f, calls):
     if zeros:
         out.append("- FMP gives 0 for " + ", ".join(f"{z.get('field')} ({z.get('period')})" for z in zeros) +
                    " while other periods are not 0: treated as missing.")
+    interim = INTERIM_PROBLEMS.get(get(f, "quarters", "status"))
+    if interim:
+        out.append(f"- No table of the last quarters: {interim}.")
+    for by, split in (f.get("segments") or {}).items():
+        why = SPLIT_PROBLEMS.get(split.get("status"))
+        if why:
+            why = why.format(period=txt(split.get("period")), covered=pct(split.get("covered")))
+            out.append(f"- No revenue by {by}: {why}. The notes of the annual report say how the company splits it.")
     if dq.get("restricted"):
         out.append(f"- Skipped (not in your FMP plan): {', '.join(one_line(r) for r in dq['restricted'])}")
     for e in dict.fromkeys(one_line(e) for e in dq.get("errors") or []):

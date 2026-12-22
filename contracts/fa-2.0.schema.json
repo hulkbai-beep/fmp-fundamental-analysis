@@ -85,9 +85,53 @@
         "reported": {"$ref": "#/$defs/num"},
         "gap": {"description": "estimate / reported - 1", "$ref": "#/$defs/num"}
       }
+    },
+    "split": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "period", "previous", "covered", "yoy_status", "lines"],
+      "properties": {
+        "status": {
+          "description": "ok, or without lines: unavailable: FMP has no list; stale: its newest one is more than a fiscal year old; one_line; partial: it covers less than 90% of the revenue; overlap: more than all of it; same_as_business: FMP gives the lines by business as regions",
+          "enum": ["ok", "unavailable", "stale", "one_line", "partial", "overlap", "same_as_business"]
+        },
+        "period": {"description": "the fiscal year of FMP's newest list", "$ref": "#/$defs/str"},
+        "previous": {"description": "the fiscal year before it, when FMP has its list", "$ref": "#/$defs/str"},
+        "covered": {"description": "the lines' sum / the revenue of that year", "$ref": "#/$defs/num"},
+        "yoy_status": {
+          "description": "ok, or why the lines have no previous and yoy: no_list: FMP has no list of the year before; other_total: that list does not add up to its year's revenue; regrouped: more than 10% of the revenue is in lines without a counterpart in the other year, and not only their names have changed",
+          "enum": ["ok", "no_list", "other_total", "regrouped"]
+        },
+        "lines": {
+          "description": "the largest first",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "revenue", "previous", "yoy", "share"],
+            "properties": {
+              "name": {"$ref": "#/$defs/str"},
+              "revenue": {"$ref": "#/$defs/num"},
+              "previous": {"description": "its revenue the year before", "$ref": "#/$defs/num"},
+              "yoy": {"$ref": "#/$defs/num"},
+              "share": {"description": "of the revenue of that year", "$ref": "#/$defs/num"}
+            }
+          }
+        }
+      }
+    },
+    "filing": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["form", "date", "url"],
+      "properties": {
+        "form": {"$ref": "#/$defs/str"},
+        "date": {"description": "the day it was filed", "$ref": "#/$defs/day"},
+        "url": {"description": "on www.sec.gov", "$ref": "#/$defs/str"}
+      }
     }
   },
-  "required": ["contract", "method_version", "ticker", "generated_at", "as_of", "as_of_basis", "statements_through", "price", "company", "periods", "statements", "metrics", "ttm", "growth", "valuation", "rates", "models", "consensus", "peers", "data_quality"],
+  "required": ["contract", "method_version", "ticker", "generated_at", "as_of", "as_of_basis", "statements_through", "price", "company", "periods", "statements", "metrics", "ttm", "growth", "quarters", "next_report", "long_history", "segments", "filings", "valuation", "rates", "models", "consensus", "peers", "data_quality"],
   "properties": {
     "contract": {"description": "the version key (also used by fa-1.x)", "const": "fa-2.0"},
     "method_version": {"description": "moves when a formula or a data check changes", "type": "string"},
@@ -366,6 +410,139 @@
             "shares": {"$ref": "#/$defs/num"}
           }
         }
+      }
+    },
+    "quarters": {
+      "description": "the last eight quarters (or half-years) with what the company announced beside the analysts' average; amounts in the statements' currency and on their revenue basis (company.revenue_basis). null in documents of results saved before 2.3.0, like next_report, long_history, segments and filings",
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["status", "basis", "period", "end", "revenue", "revenue_yoy", "gross_margin", "operating_income", "operating_margin", "net_income", "eps_diluted", "fcf", "non_operating_share", "eps_announced", "eps_estimate", "revenue_announced", "revenue_estimate", "report_date", "withheld", "sum_gaps"],
+      "properties": {
+        "status": {
+          "description": "ok, or without periods: skipped (--no-ttm); unavailable: FMP has no interim statements; irregular: they are neither quarters nor half-years",
+          "enum": ["ok", "skipped", "unavailable", "irregular"]
+        },
+        "basis": {"enum": ["quarters", "half_years", null]},
+        "period": {
+          "description": "labels, oldest first (Q3 FY2026, H1 FY2026); every column below lines up with it",
+          "type": "array",
+          "items": {"$ref": "#/$defs/str"}
+        },
+        "end": {"description": "period end dates", "type": "array", "items": {"$ref": "#/$defs/day"}},
+        "revenue": {"$ref": "#/$defs/column"},
+        "revenue_yoy": {
+          "description": "revenue growth on the same period a year before; null when either is in a fiscal year whose periods do not add up to its revenue (sum_gaps)",
+          "$ref": "#/$defs/column"
+        },
+        "gross_margin": {"$ref": "#/$defs/column"},
+        "operating_income": {"$ref": "#/$defs/column"},
+        "operating_margin": {"$ref": "#/$defs/column"},
+        "net_income": {"$ref": "#/$defs/column"},
+        "eps_diluted": {"$ref": "#/$defs/column"},
+        "fcf": {"$ref": "#/$defs/column"},
+        "non_operating_share": {"description": "as in metrics", "$ref": "#/$defs/column"},
+        "eps_announced": {
+          "description": "the EPS the company announced, on the basis analysts forecast (often adjusted; for statements converted from another currency, in the price currency at the rate of the time)",
+          "$ref": "#/$defs/column"
+        },
+        "eps_estimate": {"description": "the analysts' average before the report", "$ref": "#/$defs/column"},
+        "revenue_announced": {"description": "on the same basis as revenue_estimate", "$ref": "#/$defs/column"},
+        "revenue_estimate": {"description": "the analysts' average before the report", "$ref": "#/$defs/column"},
+        "report_date": {
+          "description": "the day the company reported each period",
+          "type": "array",
+          "items": {"$ref": "#/$defs/day"}
+        },
+        "withheld": {
+          "description": "gross_margin: it jumps by more than 10 points without the operating margin, so FMP's do not compare (the column is null)",
+          "type": "array",
+          "items": {"enum": ["gross_margin"]}
+        },
+        "sum_gaps": {
+          "description": "fiscal years whose periods add up to another figure than the annual statement (revenue by more than 2%, the others by more than 10% and 1% of the revenue): one of the two was restated, or FMP counts an item in one of them alone",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["fy", "field", "periods", "annual"],
+            "properties": {
+              "fy": {"$ref": "#/$defs/str"},
+              "field": {"enum": ["revenue", "operating_income", "net_income", "fcf"]},
+              "periods": {"description": "the sum of the periods", "$ref": "#/$defs/num"},
+              "annual": {"description": "the annual statement's", "$ref": "#/$defs/num"}
+            }
+          }
+        }
+      }
+    },
+    "next_report": {
+      "description": "the company's next earnings report in FMP's calendar (the date can move) and the analysts' average for it; null when FMP has none",
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["date", "eps_estimate", "revenue_estimate"],
+      "properties": {
+        "date": {"$ref": "#/$defs/day"},
+        "eps_estimate": {"$ref": "#/$defs/num"},
+        "revenue_estimate": {
+          "description": "null when FMP's announced revenue is not on the statements' basis",
+          "$ref": "#/$defs/num"
+        }
+      }
+    },
+    "long_history": {
+      "description": "the fiscal years of statements and those before them, up to eleven in a row",
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["status", "period", "end", "revenue", "operating_income", "net_income", "eps_diluted", "shares_diluted", "fcf", "gross_margin", "operating_margin", "fcf_margin", "roe", "roic", "per_share_from", "withheld"],
+      "properties": {
+        "status": {
+          "description": "not_longer: fewer than seven years, or fewer than two more than statements has (no periods then)",
+          "enum": ["ok", "not_longer"]
+        },
+        "period": {"type": "array", "items": {"$ref": "#/$defs/str"}},
+        "end": {"type": "array", "items": {"$ref": "#/$defs/day"}},
+        "revenue": {"$ref": "#/$defs/column"},
+        "operating_income": {"$ref": "#/$defs/column"},
+        "net_income": {"$ref": "#/$defs/column"},
+        "eps_diluted": {"$ref": "#/$defs/column"},
+        "shares_diluted": {"$ref": "#/$defs/column"},
+        "fcf": {"$ref": "#/$defs/column"},
+        "gross_margin": {"$ref": "#/$defs/column"},
+        "operating_margin": {"$ref": "#/$defs/column"},
+        "fcf_margin": {"$ref": "#/$defs/column"},
+        "roe": {"$ref": "#/$defs/column"},
+        "roic": {"$ref": "#/$defs/column"},
+        "per_share_from": {
+          "description": "the first year whose EPS and shares compare with today's (a listing, a merger or a stock split FMP did not adjust for before it: they are null there); null when they all do",
+          "$ref": "#/$defs/str"
+        },
+        "withheld": {
+          "description": "as in quarters",
+          "type": "array",
+          "items": {"enum": ["gross_margin"]}
+        }
+      }
+    },
+    "segments": {
+      "description": "revenue by business and by region of the newest fiscal year FMP has them for",
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["business", "region"],
+      "properties": {"business": {"$ref": "#/$defs/split"}, "region": {"$ref": "#/$defs/split"}}
+    },
+    "filings": {
+      "description": "links to the company's SEC filings",
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["annual", "quarterly", "results", "all"],
+      "properties": {
+        "annual": {"description": "the newest 10-K, 20-F or 40-F", "$ref": "#/$defs/filing"},
+        "quarterly": {"description": "the newest 10-Q, when it is later", "$ref": "#/$defs/filing"},
+        "results": {
+          "description": "the 8-K or 6-K with the press release of the latest report",
+          "$ref": "#/$defs/filing"
+        },
+        "all": {"description": "the company's page on EDGAR", "$ref": "#/$defs/str"}
       }
     },
     "valuation": {
