@@ -309,6 +309,24 @@ const ZH_EXACT = new Map(Object.entries({
   "Goodwill & intangibles": "商誉及无形资产", "Operating cash flow": "经营现金流", "Capex": "资本开支",
   "Capex % revenue": "资本开支占营收", "FCF / net income": "FCF / 净利润", "Stock comp % revenue": "股权激励占营收",
   "Buybacks": "回购", "Dividends": "分红", "Share count YoY": "股数同比",
+  // last quarters, long record, revenue by business and by region
+  "EPS announced / analysts' average": "公布的 EPS / 分析师平均预期",
+  "Revenue against the analysts' average": "营收比分析师平均预期",
+  "Lowest": "最低", "Median": "中位数", "Highest": "最高", "Line": "项目", "YoY": "同比", "Share": "占比",
+  "FMP has no list of the year before, so there is no growth per line.": "FMP 没有前一年的列表，所以不给各项增速。",
+  "Not in FMP's list": "FMP 列表里没有的部分", "Revenue rose in every year.": "营收每年都在增长。",
+  "Next report: FMP has no date yet.": "下次财报：FMP 还没有日期。",
+  "United States": "美国", "Outside the US": "美国以外", "Canada": "加拿大", "North America": "北美",
+  "United States and Canada": "美国和加拿大", "Americas": "美洲", "Americas Excluding United States": "美洲（不含美国）",
+  "Latin America": "拉丁美洲", "Mexico": "墨西哥",
+  "Brazil": "巴西", "Europe": "欧洲", "EMEA": "欧洲、中东和非洲", "Europe, Middle East and Africa": "欧洲、中东和非洲",
+  "Europe Middle East and Africa": "欧洲、中东和非洲",
+  "United Kingdom": "英国", "Germany": "德国", "France": "法国", "Netherlands": "荷兰", "Middle East": "中东",
+  "Africa": "非洲", "Middle East and Africa": "中东和非洲", "Asia": "亚洲", "Asia Pacific": "亚太",
+  "Greater China": "大中华区", "China": "中国", "Hong Kong": "香港", "Taiwan": "台湾", "Japan": "日本",
+  "South Korea": "韩国", "India": "印度", "Singapore": "新加坡", "Australia": "澳大利亚", "Rest of Asia": "亚洲其他地区",
+  "Rest of World": "世界其他地区", "Rest of the World": "世界其他地区", "International": "国际", "Other Countries": "其他国家",
+  "All Other Countries": "其他国家",
   // valuation measures
   "P/E on operating profit": "P/E（按经营利润）",
   "Enterprise value": "企业价值", "EV / sales": "EV / 营收", "Earnings yield": "盈利收益率", "FCF yield": "FCF 收益率",
@@ -443,6 +461,17 @@ const EPS_REASONS_ZH = {
   "the quarterly EPS the company announced does not add up to the analysts' figure for the last reported year":
     "公司每季公布的 EPS 加起来，和分析师对最近一个已公布财年的数字对不上",
 };
+// The last quarters, and why a revenue split is not shown (facts_report.py STATEMENT_NAMES, SPLIT_PROBLEMS).
+const PERIOD_ZH = { quarter: "季度", "half-year": "半年", year: "年度" };
+const STATEMENT_ZH = { "revenue": "营收", "operating income": "营业利润", "net income": "净利润", "free cash flow": "自由现金流" };
+const listZh = s => s.replace(/ \(([^)]+)\)/g, "（$1）").replace(/, /g, "、");
+const splitZh = why => ({
+  "FMP has none for this company": "FMP 没有这家公司的数据",
+  "FMP's list has one line only": "FMP 的列表只有一项",
+  "FMP's list repeats the one by business": "FMP 给的就是分业务的列表",
+})[why] || why.replace(/^the newest one FMP has is of (\S+)$/, "FMP 最新的一份是 $1 的")
+  .replace(/^FMP's list covers (\S+) of the revenue$/, "FMP 的列表只覆盖营收的 $1")
+  .replace(/^lines of FMP's list overlap \(they add up to (\S+) of the revenue\)$/, "FMP 列表里的各项有重叠（加起来是营收的 $1）");
 // FMP economic-calendar event names (period suffix removed, lower-cased) for the key US releases.
 const EVENTS = {
   "fed interest rate decision": "美联储利率决议", "fomc minutes": "FOMC 会议纪要",
@@ -478,6 +507,11 @@ const ZH_RULES = [
       (ttm ? `，另加截至 ${ttm} 的 TTM` + (halves ? "（两个半年）" : "") : "（没有 TTM 数据，用最近一个财年）") +
       `。估值用 ${basis} 的数据。数据截至 ${asOf}。`],
   [/^Method version (\S+)\.$/, "方法版本：$1。"],
+  [/^Next report: (\S+) \(FMP's date, which can still move\)\.(?: Analysts' average for it: (.+)\.)?$/,
+    (m, day, average) => `下次财报：${day}（FMP 给的日期，可能会变）。` +
+      (average ? `分析师平均预期：${average.replace("revenue", "营收").replace(", ", "，")}。` : "")],
+  [/^SEC filings: (.+)\.$/, (m, links) => "SEC 公告：" + links.replace("[all filings]", "[全部公告]").replace(/, \[/g, "、[")
+    .replace(/ of ([\d-]+) with the latest results/, "（$1，最新业绩）").replace(/ of ([\d-]+)/g, "（$1）") + "。"],
   [/^\*\*Newest cash flow statement missing:\*\* FMP has the income statement to (\S+) but not the cash flow statement yet, so (?:the figures stop at (\S+)|(.+) has no free cash flow figures)\.$/,
     (m, end, used, fy) => `**最新一期缺现金流量表：** FMP 已有截至 ${end} 的利润表，还没有现金流量表，所以` +
       (used ? `这里的数据只到 ${used}。` : ` ${fy} 没有自由现金流数据。`)],
@@ -499,6 +533,35 @@ const ZH_RULES = [
         : `营业利润以外的项目（比如投资亏损、减值或一次性费用）让 ${p2} 税前利润少了 ${loss}，剩 ${left}。`) +
       (pe ? `不算这些${rate ? `，并且税率按 ${rate} 算（公布的是 ${tax}）` : ""}，P/E 是 ${pe}，不是 ${was}。`
         : "不算这些就没有利润，也就没有 P/E。")],
+  // last quarters, long record, revenue by business and by region
+  [/^Last (\d+) (quarter|half-year)s$/, (m, n, one) => `最近 ${n} 个${PERIOD_ZH[one]}`],
+  [/^Long record, (\S+) to (\S+)$/, "长期记录，$1 至 $2"],
+  [/^Revenue by (business|region), (\S+)$/, (m, by, fy) => `${by === "business" ? "分业务" : "分地区"}营收，${fy}`],
+  [/^(\S+) \((FY\d{4})\)$/, "$1（$2）"],
+  [/^(\d+) smaller lines together$/, "其余 $1 项合计"],
+  [/^The EPS the company announced was above the analysts' average in (\d+) of (\d+) (quarter|half-year)s(?:, its revenue in (\d+) of (\d+))?\. Announced EPS is often adjusted: compare it with the analysts' average, not with the diluted EPS\.(?: FMP gives both in (\S+) at the exchange rates of the time\.)?$/,
+    (m, a, n, one, b, of, ccy) => `${n} 个${PERIOD_ZH[one]}里，公司公布的 EPS 有 ${a} 个高于分析师平均预期` +
+      (b ? `，营收 ${of} 个里有 ${b} 个` : "") + "。公布的 EPS 常常是调整后的数字：只和分析师预期比，不要和稀释 EPS 比。" +
+      (ccy ? `这两个数字 FMP 都是按当时的汇率以 ${ccy} 给出的。` : "")],
+  [/^The announced EPS of these (quarter|half-year)s includes items outside operating income, which analysts do not usually forecast \(their share of the pre-tax profit in brackets\): (.+)\.$/,
+    (m, one, list) => `这些${PERIOD_ZH[one]}公布的 EPS 含有营业利润以外的项目，分析师通常不预测它们（括号里是它们占税前利润的比例）：${listZh(list)}。`],
+  [/^Revenue changed abruptly in (.+): see in the filing whether a business was bought, sold or spun off, because FMP does not always restate the (quarter|half-year)s before\.$/,
+    (m, list, one) => `营收在 ${listZh(list)}突然变化：请到财报原文里看是不是买入、卖出或分拆了业务，FMP 不一定会重列之前的${PERIOD_ZH[one]}。`],
+  [/^The (quarter|half-year)s add up to another figure than the annual statement: (.+)\. One of the two was restated, or FMP counts an item in one of them alone(, so there is no growth rate where revenue differs)?\.$/,
+    (m, one, list, yoy) => `各${PERIOD_ZH[one]}加起来和年报对不上：` + list.split(/, (?=FY)/).map(x =>
+      x.replace(/^(\S+) (.+) \((\S+) against (\S+)\)$/, (_, fy, name, sum, annual) =>
+        `${fy} ${STATEMENT_ZH[name] || name}（合计 ${sum}，年报 ${annual}）`)).join("、") +
+      "。其中一边重列过，或者有的项目 FMP 只计入了一边" + (yoy ? "，所以营收对不上的地方不给增速。" : "。")],
+  [/^Gross margin is left out: it jumps from one (quarter|half-year|year) to the next while the operating margin does not, so FMP seems to sort costs differently in them\.$/,
+    (m, one) => `不显示毛利率：相邻${PERIOD_ZH[one]}之间毛利率大幅跳动，营业利润率却没有跟着动，看来 FMP 对成本的归类前后不一致。`],
+  [/^Revenue fell in (.+)\.$/, (m, list) => `营收下降的年份：${listZh(list)}。`],
+  [/^Free cash flow was negative in (.+)\.$/, (m, list) => `自由现金流为负的年份：${listZh(list)}。`],
+  [/^EPS and shares are left out: a listing, a merger or a stock split changed the share count before (\S+)\.$/,
+    "不显示 EPS 和股数：$1 之前，上市、合并或拆股改变了股数。"],
+  [/^The lines of (\S+) are different ones, so there is no growth per line\.$/, "$1 的项目划分和现在不同，所以不给各项增速。"],
+  [/^Not in FMP's list for (\S+) under the same name: (.+)\.$/, (m, fy, list) => `FMP 的 ${fy} 列表里没有同名的项目：${list.split("; ").map(x => ZH_EXACT.get(x) || x).join("；")}。`],
+  [/^FMP's list for (\S+) does not add up to that year's revenue, so there is no growth per line\.$/, "FMP 的 $1 列表加起来和那一年的营收对不上，所以不给各项增速。"],
+  [/^FMP does not have this split for (\S+) yet\.$/, "FMP 还没有 $1 的这份数据。"],
   // quality scores
   [/^\*\*Piotroski F-score (\S+): (\d+) \/ (\d+)\*\* \(tests passed \/ tests with data\)$/,
     "**Piotroski F-score $1：$2 / $3**（通过的检验项 / 有数据的检验项）"],
@@ -609,6 +672,11 @@ const ZH_RULES = [
     "EBITDA 没有加回内容摊销（$1：$2）；FMP 把它算在折旧摊销里，但影视内容是媒体公司的日常成本。"],
   [/^FMP has no full D&A for (\S+): EBITDA uses that of (\S+)\.$/, "FMP 没有 $1 完整的折旧摊销，EBITDA 用的是 $2 的折旧摊销。"],
   [/^FMP gives 0 for (.+) while other periods are not 0: treated as missing\.$/, "FMP 给出的 $1 是 0，但其他期间不是 0：按缺失处理。"],
+  [/^No table of the last quarters: FMP has no interim statements for this company\.$/, "没有最近几个季度的表：FMP 没有这家公司的季报数据。"],
+  [/^No table of the last quarters: FMP's interim statements do not follow each other at regular intervals\.$/,
+    "没有最近几个季度的表：FMP 的季报数据间隔不规则。"],
+  [/^No revenue by (business|region): (.+)\. The notes of the annual report say how the company splits it\.$/,
+    (m, by, why) => `没有${by === "business" ? "分业务" : "分地区"}营收：${splitZh(why)}。公司怎么划分，见年报的附注。`],
   [/^Skipped \(not in your FMP plan\): (.+)$/, "已跳过（套餐不含）：$1"],
   [/^Error: (.+)$/, "错误：$1"],
 ];

@@ -36,8 +36,11 @@ import facts as F  # noqa: E402
 import facts_report as R  # noqa: E402
 import factset as FS  # noqa: E402
 import fake_fmp  # noqa: E402
+import filings as L  # noqa: E402
 import fmp_client  # noqa: E402
+import history as H  # noqa: E402
 import macro as M  # noqa: E402
+import segments as S  # noqa: E402
 
 DOCS = ("SKILL.md", "README.md", "README.en.md", "references/metrics.md")
 GUIDES = ("SKILL.md", "README.md", "README.en.md")  # the ones that document the command line
@@ -74,6 +77,7 @@ def script_options():
         "facts.py": set(HELP_OPTION.findall(help_text(lambda: F.main(["--help"])))),
         "macro.py": set(HELP_OPTION.findall(help_text(lambda: M.main(["--help"])))),
         "factset.py": set(HELP_OPTION.findall(help_text(lambda: FS.main(["--help"])))),
+        "filings.py": set(HELP_OPTION.findall(help_text(lambda: L.main(["--help"])))),
         "server.py": set(HELP_OPTION.findall(server_help)),
         "fmp_client.py": set(OPTION.findall(fmp_client.__doc__)),
     }
@@ -366,7 +370,7 @@ class Content(unittest.TestCase):
 
         n = {name: calls("QTRS", "--peers", "none", *argv) for name, argv in (
             ("none", []), ("no-ttm", ["--no-ttm"]), ("no-market", ["--no-market"]), ("macro", ["--macro"]))}
-        self.assertEqual(list(n.values()), [15, 12, 11, 26])
+        self.assertEqual(list(n.values()), [18, 15, 14, 29])
         self.assertEqual(calls("QTRS", "--peers", "TRAP,UTIL") - n["none"], 10)
         finding = ("stock-peers", "company-screener")
         self.assertEqual([calls("QUAL", "--max-peers", str(k), only=finding) for k in (2, 5)], [1, 2])
@@ -391,17 +395,12 @@ class Content(unittest.TestCase):
             self.assertIn(part, en)
         for part in (f"省 {ttm} 次 API 调用", f"多 {macro} 次 API 调用", f"省 {market} 次 API 调用", "每家 5 次 API 调用"):
             self.assertIn(part, zh)
-        for part in (f"({ttm} fewer API calls)", "(5 API calls per peer)"):
+        for part in (f"({ttm} fewer API calls)", "(5 API calls per peer)",
+                     f"Without peers it makes {n['none']} API calls ({n['macro']} with `--macro`)"):
             self.assertIn(part, skill)
         self.assertIn(f"the page makes {page} more API call", en)
         self.assertIn(f"网页另外多调用 {page} 次 API", zh)
         self.assertIn(f"chart\n({'one' if page == 1 else page} more API call)", skill)
-        # What changed in v2.0: 21 and 27 calls before (measured on 8c5ceed), the measured counts now
-        for text in (en, skill):
-            self.assertIn(f"Without peers an analysis makes {n['none']} API calls instead of 21, and {n['macro']} "
-                          f"instead of 27 with `--macro`", " ".join(text.split()))
-        self.assertIn(f"不做同行对比时，一次分析调用 {n['none']} 次 API，原来是 21 次；加 `--macro` 是 {n['macro']} 次，"
-                      f"原来是 27 次", zh)
 
     def test_the_thresholds_the_docs_state(self):
         """The limits the docs give in numbers are the code's."""
@@ -424,6 +423,37 @@ class Content(unittest.TestCase):
             self.assertIn(part, " ".join(TEXT[name].split()), name)
         for part in ("worth 0.2 to 5 times as much", "`stock-peers`", "`company-screener`"):
             self.assertIn(part, metrics)
+
+    def test_the_thresholds_of_the_record_around_the_main_tables(self):
+        """Those of history.py, segments.py and filings.py that references/metrics.md gives in numbers."""
+        metrics = " ".join(TEXT["references/metrics.md"].split())
+        gaps, words = H.SUM_GAPS, ("one", "two", "three", "four", "five")
+        self.assertEqual(len({gaps[k] for k in ("operating_income", "net_income", "fcf")}), 1)
+        (revenue, _), (profit, of_revenue) = gaps["revenue"], gaps["fcf"]
+        before, after = (words[abs(d) - 1] for d in L.RESULTS_WITHIN)
+        for part in (
+                f"the last {H.SHOWN} interim statements",
+                f"the row dated {H.ANNOUNCED[0]} to {H.ANNOUNCED[1]} days after the quarter's end",
+                f"is more than {R.EPS_GAP:.0%} off the analysts' average, and those items were more than "
+                f"{R.NON_OPERATING_SHARE:.0%} of the quarter's pre-tax profit",
+                f"its YoY is below {R.REVENUE_FALL:.0%}, or more than {R.REVENUE_JUMP * 100:.0f} points above the "
+                f"quarter before",
+                f"revenue more than {revenue:.0%} off; operating income, net income or free cash flow more than "
+                f"{profit:.0%} off and by more than {of_revenue:.0%} of the revenue",
+                f"when it moves by more than {H.MARGIN_JUMP * 100:.0f} points from one period to the next and by more "
+                f"than {H.MARGIN_JUMP * 100:.0f} points more than the operating margin does",
+                f"up to {A.RECORD_YEARS} fiscal years, at least {H.LONG_YEARS} and at least {H.LONG_MORE} more than "
+                f"the main tables have",
+                f"each year's diluted shares are {H.SHARE_STEP[0]} to {H.SHARE_STEP[1]} times the next year's",
+                f"within {S.ADDS_UP:.0%} of the revenue, or at least {S.MIN_COVERED:.0%} of it",
+                f"`partial` (less than {S.MIN_COVERED:.0%}), `overlap` (more than {1 + S.ADDS_UP:.0%})",
+                f"`regrouped` (more than {S.REGROUPED:.0%} of the revenue is in lines that have no counterpart",
+                f"in FMP's list of the last {A.FILINGS_DAYS} days",
+                f"made from {before} day before to {after} days after the latest report",
+                f"a 10-Q or annual report more than {L.RESULTS_BEFORE} days later"):
+            self.assertIn(part, metrics)
+        for status in (*R.SPLIT_PROBLEMS, *R.NO_SPLIT_YOY):
+            self.assertIn(f"`{status}`", metrics)
 
     def test_the_codes_of_the_forward_history_are_explained(self):
         for code in (*R.EPS_REASONS, "other_basis", "fcf_missing"):

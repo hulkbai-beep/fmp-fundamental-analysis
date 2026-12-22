@@ -32,6 +32,52 @@ EPS growing faster than revenue comes from a wider net margin, a falling share c
 share count rows show which. Acquisitions add revenue that is not organic growth; a jump in goodwill & intangibles
 marks one.
 
+**The last quarters** (`quarters`, `scripts/history.py`): the last 8 interim statements (half-years for a company that
+reports every six months), each figure worked out as for a fiscal year; YoY is against the same quarter a year before.
+- Announced EPS and revenue and the analysts' averages for them come from FMP's earnings calendar: the row dated 5 to
+  95 days after the quarter's end. They are on the basis the company announces and analysts forecast, often before
+  stock-based compensation and one-time items, so they compare with each other and not with the statements. For an ADR
+  FMP gives them in the price currency at the rate of that day, while the statements are converted at today's.
+- A quarter's announced EPS is said to include items outside operating income when it equals the diluted EPS, is more
+  than 10% off the analysts' average, and those items were more than 15% of the quarter's pre-tax profit.
+- Revenue "changed abruptly" when its YoY is below -20%, or more than 40 points above the quarter before.
+- `sum_gaps`: fiscal years whose quarters add up to another figure than the annual statement: revenue more than 2%
+  off; operating income, net income or free cash flow more than 10% off and by more than 1% of the revenue. One of the
+  two was restated (after a spin-off, as at Honeywell), or FMP counts an item in one of them alone. The quarters of a
+  year whose revenue differs have no YoY.
+- `withheld`: gross margin is left out, here and in the long record, when it moves by more than 10 points from one
+  period to the next and by more than 10 points more than the operating margin does in the same direction: FMP then
+  counts some costs as cost of sales in one of them and not in the other (Oracle, Verizon, Unilever; 24 of 105 large
+  companies checked in December 2026).
+
+**The long record** (`long_history`): up to 11 fiscal years, at least 7 and at least 2 more than the main tables have.
+It goes back until a year is missing, or has another length or reporting currency, or no revenue. EPS and shares go
+back only to the year (`per_share_from`) from which each year's diluted shares are 0.55 to 1.8 times the next year's:
+a larger step is a listing, a merger or a split FMP did not adjust for. The DCF's default growth stays the main
+tables' CAGR.
+
+**Revenue by business and by region** (`segments`, `scripts/segments.py`): FMP's `revenue-product-segmentation` and
+`revenue-geographic-segmentation`, which it reads out of the tagged tables of each annual report. A list is only used
+when its lines add up to the revenue of the year (a lender's: after its interest expense); `status` says what it is:
+- `ok`: within 2% of the revenue, or at least 90% of it, with a row for the rest. A line that repeats others ("Non-US"
+  beside the regions) is taken out when it is what the list has too much;
+- `partial` (less than 90%), `overlap` (more than 102%), `one_line`, `stale` (more than a fiscal year behind),
+  `same_as_business` (the regions repeat the businesses) or `unavailable`: no lines.
+
+`yoy_status` says why the lines have no growth: `no_list` (FMP has none of the year before), `other_total` (that list
+does not add up to its year's revenue, for example after a spin-off, when only the income statement was restated) or
+`regrouped` (more than 10% of the revenue is in lines that have no counterpart in the other year; when only names have
+changed, as many lines gone as new and of about the same size, the other lines keep their growth). The names are the
+filing's as FMP gives them. A quarter's split, and the profit of each segment, are in the notes of the 10-Q
+(`scripts/filings.py`).
+
+**The next report and the filings** (`next_report`, `filings`): the next report is the first date from today on in
+FMP's calendar, which can move until the company confirms it. The analysts' revenue is left out when the revenue the
+company announced for past quarters is not near its statements' (another basis or unit). The filings are the newest
+10-K, 20-F or 40-F and the newest 10-Q after it in FMP's list of the last 400 days, and the 8-K or 6-K made from one
+day before to three days after the latest report (its index page, where the press release is exhibit 99); there is no
+such link when a 10-Q or annual report more than 80 days later shows that FMP's calendar has missed a report.
+
 ## 2. Profitability & returns
 
 | Metric | Formula |
@@ -407,6 +453,9 @@ and no forward EV/EBITDA are computed. FMP's fields cannot tell these companies 
   the income statement (`data_quality.cash_flow_awaited`). A fiscal year without its cash flow statement stays the
   last fiscal year: its P/E is there; its free cash flow, the yields on cash flows and the DCF are missing, and its D&A
   is the year before's.
+- For about a fifth of large companies FMP counts some costs as cost of sales in one quarter and not in the next
+  (section 1). The table of the last quarters leaves gross margin out for them; the TTM's gross profit and gross
+  margin in the main tables are still the sum of those quarters.
 - Statements are cached for 7 days, but once the company has reported (FMP's earnings calendar) an answer that lacks
   the period reported is asked for again after 6 hours: a quarter counts as lacking when its newest period ended more
   than 95 days before the report, a fiscal year 370.

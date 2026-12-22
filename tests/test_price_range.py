@@ -130,12 +130,15 @@ class Shape(unittest.TestCase):
     def test_rows_go_by_horizon_in_time_order(self):
         doc, prices = PAGES["QUAL"]
         pr = PR.build(doc, prices)
-        fy1, fy2 = str(fake_fmp.LAST_FY + 1), str(fake_fmp.LAST_FY + 2)   # the fake's fiscal years move with today
+        # the fake's fiscal years move with today; on December 31 the first of its three has ended, and the multiples
+        # at the end of the third would need a fourth
+        fys = [e["fy"] for e in doc["consensus"]["estimates"] if not e["ended"]]
         self.assertEqual([(r["kind"], r["at"], r["fy"]) for r in pr["rows"]],
                          [("week52", "past", None), ("fwd_pe", "now", None), ("fwd_ev", "now", None),
-                          ("dcf", "now", None), ("fwd_pe", "fy_end", fy1), ("fwd_ev", "fy_end", fy1),
-                          ("volatility", "fy_end", fy1), ("fwd_pe", "fy_end", fy2),
-                          ("fwd_ev", "fy_end", fy2), ("volatility", "fy_end", fy2)])
+                          ("dcf", "now", None), ("fwd_pe", "fy_end", fys[0]), ("fwd_ev", "fy_end", fys[0]),
+                          ("volatility", "fy_end", fys[0])] +
+                         [("fwd_pe", "fy_end", fys[1]), ("fwd_ev", "fy_end", fys[1])] * (len(fys) > 2) +
+                         [("volatility", "fy_end", fys[1])])
         self.assertEqual([r["date"] for r in pr["rows"]], sorted(r["date"] for r in pr["rows"]))
         self.assertEqual((pr["price"], pr["as_of"]), (doc["price"]["value"], doc["as_of"]))
 
@@ -157,10 +160,10 @@ class Shape(unittest.TestCase):
                          (m["low"], m["value_per_share"], m["high"], m["inputs"]["discount_rate"]["value"],
                           m["inputs"]["growth_1_5"]))
         # at a fiscal year end the next twelve months are the following fiscal year
-        est = doc["consensus"]["estimates"]
+        est = [e for e in doc["consensus"]["estimates"] if not e["ended"]]
         pe_fy = [r for r in rows(pr, "fwd_pe") if r["at"] == "fy_end"]
         self.assertEqual([(r["fy"], r["uses"], r["eps"]) for r in pe_fy],
-                         [(est[0]["fy"], [est[1]["fy"]], est[1]["eps_avg"]), (est[1]["fy"], [est[2]["fy"]], est[2]["eps_avg"])])
+                         [(e["fy"], [following["fy"]], following["eps_avg"]) for e, following in zip(est, est[1:])])
 
     def test_every_company_gives_plain_json(self):
         for sym, (doc, prices) in PAGES.items():

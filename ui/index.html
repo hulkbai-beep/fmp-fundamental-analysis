@@ -52,6 +52,7 @@ button:disabled { opacity: .6; cursor: wait; }
 .rhead { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--border); font-size: 13px; color: var(--muted); }
 .rhead p { margin: 2px 0; }
 .rhead b { color: var(--text); }
+.rhead a { color: var(--accent); }
 .pos { color: var(--pos); } .neg { color: var(--neg); }
 /* the price chart */
 svg text { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
@@ -226,8 +227,9 @@ function md(text) {
       while (i < lines.length && lines[i].startsWith("|")) { rows.push(lines[i]); i++; }
       const cells = r => r.replace(/^\||\|$/g, "").split("|").map(c => tr(c.trim()));
       const head = cells(rows[0]), body = rows.slice(1).filter(r => !/^\|[\s|:-]+\|$/.test(r)).map(cells);
-      // numbers, dates and ranges stay right-aligned; a column holding any other text is left-aligned
-      const isNum = c => /^[\s\d.,%xKMBT+\-–\/:]*$/.test(c.replace(/n\/a/g, ""));
+      // numbers (also with their fiscal year), dates and ranges stay right-aligned; a column holding any other text is
+      // left-aligned
+      const isNum = c => /^[\s\d.,%xKMBT+\-–\/:]*$/.test(c.replace(/n\/a|[(（]FY\d{4}[)）]/g, ""));
       const cls = head.map((_, j) => j && body.some(r => r[j] != null && !isNum(r[j])) ? ' class="l"' : "");
       html += "<table><thead><tr>" + head.map((c, j) => `<th${cls[j]}>${inline(c)}</th>`).join("") + "</tr></thead><tbody>";
       for (const r of body) html += "<tr>" + r.map((c, j) => `<td${cls[j] || ""}>${inline(c)}</td>`).join("") + "</tr>";

@@ -28,7 +28,8 @@ import fake_fmp  # noqa: E402
 
 SCHEMA = json.loads((ROOT / "contracts" / f"{F.FACTS}.schema.json").read_text(encoding="utf-8"))
 SAVED = json.loads((ROOT / "tests" / "data" / "saved_8c5ceed.json").read_text(encoding="utf-8"))["cases"]
-SCENARIOS = ("QUAL", "TRAP", "BANK", "EXCH", "UTIL", "QTRS", "ADJE", "REIT", "ADRX", "HALF", "LEND", "MDIA", "LAGS")
+SCENARIOS = ("QUAL", "TRAP", "BANK", "EXCH", "UTIL", "QTRS", "ADJE", "REIT", "ADRX", "HALF", "LEND", "MDIA", "LAGS",
+             "SEGS")
 FULL, DOCS = {}, {}   # analyze()'s internal results in their JSON form, and their fa-2.0 documents
 
 # No key, and no code, may hold one of these words (models.piotroski.score is the model's own name for its count).
@@ -36,7 +37,9 @@ JUDGEMENT = {"score", "rating", "rated", "bull", "bullish", "bear", "bearish", "
              "overvalued", "target", "upside", "downside", "buy", "sell", "signal", "recommend", "recommendation",
              "verdict", "attractive", "label", "confidence", "pillar", "flag", "flags", "safety"}
 FREE_TEXT = {"company.name", "company.exchange", "company.sector", "company.industry", "peers[].name",
-             "data_quality.restricted[]", "data_quality.errors[]", "data_quality.route"}
+             "data_quality.restricted[]", "data_quality.errors[]", "data_quality.route",
+             "segments.business.lines[].name", "segments.region.lines[].name",
+             "filings.annual.url", "filings.quarterly.url", "filings.results.url"}
 CODES = {"status", "kind", "method", "reason", "id", "source", "basis", "as_of_basis", "fcf_start_basis",
          "growth_source", "beta_source", "history_basis", "z_zone", "z2_zone", "not_meaningful"}
 TYPES = {"null": lambda x: x is None, "boolean": lambda x: isinstance(x, bool),
@@ -91,6 +94,8 @@ ADDED_SINCE_8C5CEED = {
     "valuation.now.pe_operating": None, "valuation.vs_own_history.pe_operating": None,
     "valuation.forward_band.eps_history": None, "data_quality.cash_flow_awaited": None,
     "data_quality.borrowed_depreciation": [],
+    # 2.3.0
+    "quarters": None, "next_report": None, "long_history": None, "segments": None, "filings": None,
 }
 # The per-period columns it gained (2.2.0), which the TTM has too. A v1.x result holds the pre-tax income only.
 ADDED_COLUMNS = {"statements": ("depreciation_amortization", "content_amortization", "non_operating_income",
@@ -129,7 +134,7 @@ def text(doc):
 
 
 def at(doc, path):
-    for k in path.split("."):
+    for k in path.split(".") if path else ():
         doc = doc[k]
     return doc
 
@@ -259,9 +264,9 @@ def analysts_eps(r):
 
 
 def other_ebitda(r):
-    """The analysts' EBITDA is another measure than the company's, beside a forward P/E history."""
-    r["forward_bands"].update(ev_problem="other_basis", ev_band=None,
-                              pe_band=r["forward_bands"]["pe_band"] or FULL["QUAL"]["forward_bands"]["pe_band"])
+    """The analysts' EBITDA is another measure than the company's, beside a forward P/E history (QUAL's: TRAP has one of
+    its own, without a P/E for today, in some months only)."""
+    r["forward_bands"].update(ev_problem="other_basis", ev_band=None, pe_band=FULL["QUAL"]["forward_bands"]["pe_band"])
     return r
 
 
@@ -319,7 +324,7 @@ class Schema(unittest.TestCase):
     def test_version_matches_the_module(self):
         self.assertEqual(SCHEMA["properties"]["contract"]["const"], F.FACTS)
         self.assertEqual(SCHEMA["$id"], F.FACTS)
-        self.assertEqual((F.FACTS, F.METHOD_VERSION, F.LEGACY_METHOD_VERSION), ("fa-2.0", "2.2.0", "2.0.0"))
+        self.assertEqual((F.FACTS, F.METHOD_VERSION, F.LEGACY_METHOD_VERSION), ("fa-2.0", "2.3.0", "2.0.0"))
         self.assertEqual({f["method_version"] for f in DOCS.values()}, {F.METHOD_VERSION})
 
     def test_every_object_always_has_all_its_keys(self):
@@ -368,6 +373,10 @@ class Documents(unittest.TestCase):
             for block in (st, f["metrics"]):
                 self.assertEqual({len(v) for v in block.values()}, {len(st["period"])}, sym)
             self.assertEqual(len({len(v) for v in f["valuation"]["history"].values()}), 1, sym)
+            for block in (f["quarters"], f["long_history"]):
+                columns = [v for k, v in block.items() if isinstance(v, list) and k not in ("withheld", "sum_gaps")]
+                self.assertEqual({len(v) for v in columns}, {len(block["period"])}, sym)
+                self.assertEqual(bool(block["period"]), block["status"] == "ok", sym)
             sens = f["models"]["dcf"]["sensitivity"]
             if sens:
                 self.assertEqual(len(sens["value_per_share"]), len(sens["discount_rates"]), sym)
@@ -395,6 +404,36 @@ class Documents(unittest.TestCase):
                 if v["forward_band"][band]["status"] == "ok":
                     self.assertEqual(v["forward"][key], v["forward_band"][band]["now"], (sym, key))
 
+    def test_the_record_around_the_main_tables(self):
+        """Eleven fiscal years, the last five those of the main tables; eight quarters, the last four of which are the
+        TTM; revenue by business and by region that adds up to the fiscal year's; the filings of the newest reports."""
+        f, last = DOCS["SEGS"], fake_fmp.LAST_FY
+        long, q = f["long_history"], f["quarters"]
+        self.assertEqual(long["period"], [f"FY{y}" for y in range(last - 10, last + 1)])
+        for k in ("revenue", "operating_income", "net_income", "eps_diluted", "fcf", "shares_diluted"):
+            self.assertEqual(long[k][-5:], f["statements"][k], k)
+        for k in ("gross_margin", "operating_margin", "roe", "roic"):
+            self.assertEqual(long[k][-4:], f["metrics"][k][-4:], k)   # the first year's ROE uses one balance there
+        self.assertEqual(q["period"][0::7], [f"Q2 FY{last - 1}", f"Q1 FY{last + 1}"])
+        self.assertAlmostEqual(sum(q["revenue"][-4:]) / f["ttm"]["revenue"], 1)
+        self.assertAlmostEqual(q["revenue_yoy"][-1], 0.10)
+        self.assertEqual((q["report_date"][-1], q["sum_gaps"], q["withheld"]), (f"{last + 1}-04-30", [], []))
+        self.assertEqual(f["next_report"]["revenue_estimate"], 12.3e9)
+        self.assertEqual({k: [x["name"] for x in s["lines"]] for k, s in f["segments"].items()},
+                         {"business": ["Cloud Services", "Devices", "Advertising and Other"],
+                          "region": ["United States", "Europe", "Asia Pacific"]})
+        for s in f["segments"].values():
+            self.assertAlmostEqual(sum(x["revenue"] for x in s["lines"]) / f["statements"]["revenue"][-1], 1)
+            self.assertAlmostEqual(sum(x["previous"] for x in s["lines"]) / f["statements"]["revenue"][-2], 1)
+        self.assertEqual(f["filings"]["annual"]["form"], "10-K")
+        self.assertEqual({s: (d["quarters"]["status"], d["quarters"]["basis"], len(d["quarters"]["period"]))
+                          for s, d in DOCS.items() if d["quarters"]["status"] != "unavailable"},
+                         {"QTRS": ("ok", "quarters", 4), "MDIA": ("ok", "quarters", 8), "LAGS": ("ok", "quarters", 8),
+                          "SEGS": ("ok", "quarters", 8), "HALF": ("ok", "half_years", 4)})
+        self.assertEqual({s for s, d in DOCS.items() if d["long_history"]["status"] == "ok"}, {"SEGS"})
+        self.assertEqual(DOCS["QUAL"]["segments"]["business"]["status"], "unavailable")
+        self.assertEqual(DOCS["QUAL"]["filings"], {"annual": None, "quarterly": None, "results": None, "all": None})
+
     def test_company_types_and_missing_values_say_why(self):
         bank, util, trap, reit, qtrs, adje = (DOCS[s] for s in ("BANK", "UTIL", "TRAP", "REIT", "QTRS", "ADJE"))
         self.assertEqual((bank["company"]["kind"], bank["models"]["dcf"]["status"],
@@ -416,7 +455,8 @@ class Documents(unittest.TestCase):
         self.assertEqual({s: (f["valuation"]["forward_band"]["eps_history"]["basis"],
                               f["valuation"]["forward_band"]["eps_history"]["reason"]) for s, f in DOCS.items()},
                          {**{s: ("reported", "no_estimate") for s in SCENARIOS}, "ADJE": ("analysts", None),
-                          "ADRX": ("reported", "other_currency"), "MDIA": ("reported", "off_estimate")})
+                          "ADRX": ("reported", "other_currency"), "MDIA": ("reported", "off_estimate"),
+                          "SEGS": ("reported", "quarters_missing")})
         # analysts' EBITDA before content amortization, the company's after it
         self.assertEqual(DOCS["MDIA"]["valuation"]["forward_band"]["ev_ebitda"]["status"], "other_basis")
         self.assertEqual({s: f["data_quality"]["cash_flow_awaited"] for s, f in DOCS.items()

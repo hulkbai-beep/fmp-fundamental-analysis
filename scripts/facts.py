@@ -27,8 +27,9 @@ Conventions:
                     revenue and more measures not meaningful for lenders, captive finance arms; 2.2.0: EBITDA from
                     operating income, media companies' content amortization apart from D&A, the P/E on operating
                     profit, the forward P/E history on the analysts' EPS, the last complete TTM while a cash flow
-                    statement is missing). A result saved by v1.x keeps 2.0.0, the methods its numbers were computed
-                    with.
+                    statement is missing) or a block is added (2.3.0: quarters, next_report, long_history, segments
+                    and filings; no figure of 2.2.0 changed). A result saved by v1.x keeps 2.0.0, the methods its
+                    numbers were computed with.
 
 contracts/fa-2.0.schema.json describes every field; tests/test_facts.py checks the shape, the absence of
 judgement words, and that results saved by earlier versions convert to the same documents as before.
@@ -42,7 +43,7 @@ import sys
 from pathlib import Path
 
 FACTS = "fa-2.0"
-METHOD_VERSION = "2.2.0"
+METHOD_VERSION = "2.3.0"
 # Results saved by v1.x carry no method_version: their numbers were computed with the 2.0.0 methods.
 LEGACY_METHOD_VERSION = "2.0.0"
 
@@ -66,6 +67,19 @@ METRIC_FIELDS = (
     "non_operating_share", "effective_tax_rate", "roe", "roa", "roic", "current_ratio", "quick_ratio", "debt_to_equity",
     "net_debt_to_ebitda", "interest_coverage", "fcf_conversion", "sbc_pct", "capex_pct", "revenue_yoy", "eps_yoy",
     "shares_yoy",
+)
+# the columns of the last eight quarters (or half-years) and of the long record: (fa-2.0 name, history.py name)
+QUARTER_FIELDS = (
+    ("revenue", "revenue"), ("revenue_yoy", "revenue_yoy"), ("gross_margin", "gross_margin"),
+    ("operating_income", "operating_income"), ("operating_margin", "operating_margin"), ("net_income", "net_income"),
+    ("eps_diluted", "eps"), ("fcf", "fcf"), ("non_operating_share", "non_operating_share"),
+    ("eps_announced", "eps_announced"), ("eps_estimate", "eps_estimate"),
+    ("revenue_announced", "revenue_announced"), ("revenue_estimate", "revenue_estimate"),
+)
+LONG_FIELDS = (
+    ("revenue", "revenue"), ("operating_income", "operating_income"), ("net_income", "net_income"),
+    ("eps_diluted", "eps"), ("shares_diluted", "shares"), ("fcf", "fcf"), ("gross_margin", "gross_margin"),
+    ("operating_margin", "operating_margin"), ("fcf_margin", "fcf_margin"), ("roe", "roe"), ("roic", "roic"),
 )
 MULTIPLES = ("pe", "pe_operating", "ps", "pb", "ev_ebitda", "ev_sales", "p_fcf", "earnings_yield", "fcf_yield",
              "dividend_yield", "shareholder_yield")
@@ -240,6 +254,55 @@ def _ttm(t):
     if not t:
         return None
     return {"period": "TTM", "end": _day(t.get("date")), "currency": t.get("currency"), **_period_values(t)}
+
+
+def _columns(rows, fields):
+    return {"period": [y.get("label") for y in rows], "end": [_day(y.get("date")) for y in rows],
+            **{k: [_num(y.get(src)) for y in rows] for k, src in fields}}
+
+
+def _quarters(r):
+    """The last eight quarters (or half-years) and what the company announced for them beside the analysts' average;
+    null in results saved by earlier versions, like the blocks below."""
+    q = r.get("quarters")
+    if not q:
+        return None
+    rows = q.get("rows") or []
+    return {"status": q.get("status"), "basis": q.get("basis"), **_columns(rows, QUARTER_FIELDS),
+            "report_date": [_day(y.get("report_date")) for y in rows], "withheld": list(q.get("withheld") or []),
+            "sum_gaps": [{"fy": g.get("fy"), "field": g.get("field"), "periods": _num(g.get("periods")),
+                          "annual": _num(g.get("annual"))} for g in q.get("sum_gaps") or []]}
+
+
+def _next_report(r):
+    n = r.get("next_report")
+    return None if not n else {"date": _day(n.get("date")), "eps_estimate": _num(n.get("eps_estimate")),
+                               "revenue_estimate": _num(n.get("revenue_estimate"))}
+
+
+def _long_history(r):
+    """The fiscal years of the main tables and those before them, up to eleven."""
+    h = r.get("long_history")
+    return None if not h else {"status": h.get("status"), **_columns(h.get("rows") or [], LONG_FIELDS),
+                               "per_share_from": h.get("per_share_from"), "withheld": list(h.get("withheld") or [])}
+
+
+def _segments(r):
+    """Revenue by business and by region of the newest fiscal year FMP has them for; no lines unless they add up to
+    that year's revenue (status)."""
+    out = r.get("segments")
+    return None if not out else {by: {
+        "status": s.get("status"), "period": s.get("period"), "previous": s.get("previous"),
+        "covered": _num(s.get("covered")), "yoy_status": s.get("yoy_status"),
+        "lines": [{"name": x.get("name"), **{k: _num(x.get(k)) for k in ("revenue", "previous", "yoy", "share")}}
+                  for x in s.get("lines") or []]} for by, s in out.items()}
+
+
+def _filings(r):
+    """Links to the company's SEC filings; null where FMP has none."""
+    out = r.get("filings")
+    return None if not out else {**{k: None if not out.get(k) else {x: out[k].get(x) for x in ("form", "date", "url")}
+                                    for k in ("annual", "quarterly", "results")}, "all": out.get("all")}
 
 
 def _growth(r):
@@ -553,6 +616,11 @@ def build(r):
         "metrics": _metrics(years),
         "ttm": _ttm(r.get("ttm")),
         "growth": _growth(r),
+        "quarters": _quarters(r),
+        "next_report": _next_report(r),
+        "long_history": _long_history(r),
+        "segments": _segments(r),
+        "filings": _filings(r),
         "valuation": _valuation(r),
         "rates": _rates(r),
         "models": _models(r),

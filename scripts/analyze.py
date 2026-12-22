@@ -4,10 +4,11 @@ Fundamental analysis of one stock from FMP financial statements: the facts and t
 
 All arithmetic happens here so the model only has to interpret the numbers. Ratios are computed from the raw
 income / balance-sheet / cash-flow statements, so the analysis works on FMP plans that only include annual
-fundamentals. The result is one document, fa-2.0 (facts.py, contracts/fa-2.0.schema.json): statements, ratios,
-multiples against their own history and the industry, the analysts' consensus and the standard models
-(Piotroski, Altman, DCF, reverse DCF). It holds no score, flag, price level or price target: decisions are left
-to the user or the decision engine.
+fundamentals. The result is one document, fa-2.0 (facts.py, contracts/fa-2.0.schema.json): statements and ratios,
+the last quarters and ten years (history.py), revenue by business and by region (segments.py), links to the SEC
+filings (filings.py), multiples against their own history and the industry, the analysts' consensus and the standard
+models (Piotroski, Altman, DCF, reverse DCF). It holds no score, flag, price level or price target: decisions are
+left to the user or the decision engine.
 
 Usage:
   python analyze.py AAPL
@@ -24,7 +25,7 @@ Options:
   --terminal G       DCF terminal growth (default 0.025)
   --growth G         DCF growth for years 1-5 (default: historical revenue CAGR, clamped 0-15%)
   --fcf-base MODE    latest | avg3   starting FCF for the DCF (default latest)
-  --no-ttm           skip trailing-twelve-month data (saves 3 API calls)
+  --no-ttm           skip trailing-twelve-month data and the last quarters (saves 3 API calls)
   --macro            add the rates & macro backdrop (Treasury curve, Fed funds, CPI, jobs, key releases,
                      and the stock's returns against its industry, sector and the S&P 500)
   --no-market        skip Treasury / industry / sector data (fixed 9% discount, no industry and sector P/E;
@@ -58,10 +59,13 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fmp_client import FMPClient, FMPError, InvalidKey, RestrictedEndpoint  # noqa: E402
+from fmp_client import FMPClient, FMPError, InvalidKey, RestrictedEndpoint, iso_day as _iso  # noqa: E402
 import facts as F  # noqa: E402
+import filings as L  # noqa: E402
+import history as H  # noqa: E402
 import macro as M  # noqa: E402
 import facts_report as R  # noqa: E402
+import segments as S  # noqa: E402
 from symbols import normalize_symbol  # noqa: E402
 
 FINANCIAL_SECTORS = {"financial services", "financials", "financial"}
@@ -82,6 +86,9 @@ FEE_MAX_INTEREST_INCOME = 0.15  # interest income / revenue at most this ...
 FEE_MAX_LIABILITIES = 0.90      # ... and total liabilities / total assets under this: a fee business, not a lender
 LENDER_MIN_INTEREST_INCOME = 0.15  # interest income / revenue at least this: lending is a business of the company
 LENDER_MIN_RECEIVABLES = 0.5  # receivables / total assets at least this: a lender whose interest income FMP leaves at 0
+RECORD_YEARS = 11  # fiscal years asked for at least, for the long record: ten years of change
+INTERIMS = 12      # interim statements asked for: the 8 periods shown and those a year before the first four
+FILINGS_DAYS = 400  # days of SEC filings asked for: they hold the last annual report
 # Industrial companies with a captive finance arm (vehicle and equipment loans and leases). The arm's borrowing is
 # in the consolidated debt, so net debt, the EV multiples, the DCF and Altman Z mix a lender into an industrial
 # company. FMP's fields cannot tell these companies apart, so they are listed by ticker.
@@ -437,6 +444,49 @@ def _same_period(row, rows, days=10):
     return rows[min(near)[1]] if near else None
 
 
+def interim_net_revenue(rows):
+    """lender_revenue for each interim income statement. FMP gives some quarters gross and others already net, and
+    leaves the interest income of some at 0: those are taken as gross like the others when there is interest expense to
+    net."""
+    forms = [lender_revenue(num(r, "revenue"), num(r, "interestIncome"), num(r, "interestExpense")) for r in rows]
+    if any(f == "gross" for _, f in forms):
+        forms = [(v, f) if f or num(r, "interestIncome") or not v or not (num(r, "interestExpense") or 0) > 0
+                 or v <= num(r, "interestExpense") else (v - num(r, "interestExpense"), "gross")
+                 for (v, f), r in zip(forms, rows)]
+    return forms
+
+
+def interim_periods(qi, qc):
+    """(the interim periods FMP has in a row up to its newest one, oldest first, "quarters" or "half_years"), each
+    read like a fiscal year without its balance sheet; ([], None) when the newest ones are irregular (interim_span).
+    They go back to a missing or irregular period, or one in another currency."""
+    basis = interim_span(qi)[1]
+    if not basis:
+        return [], None
+    shortest, longest = (77, 120) if basis == "quarters" else (170, 195)
+    rows = qi[-1:]
+    for r in reversed(qi[:-1]):
+        gap = (_iso(rows[0]["date"]) - _iso(r["date"])).days
+        if not shortest <= gap <= longest or r.get("reportedCurrency") != rows[0].get("reportedCurrency"):
+            break
+        rows.insert(0, r)
+    out = []
+    for r, (net, form) in zip(rows, interim_net_revenue(rows)):
+        q = extract(r, {}, _same_period(r, qc) or {})
+        name = str(r.get("period") or "")
+        if basis == "half_years":  # FMP lists them as the second and fourth quarter
+            name = {"Q2": "H1", "Q4": "H2"}.get(name, name)
+        q.update(revenue_net=net, revenue_form=form, currency=r.get("reportedCurrency"), date=str(r["date"])[:10],
+                 label=f"{name} FY{year_key(r)}".strip())
+        out.append(q)
+    clear_suspect_zeros(out, out)
+    for q in out:  # FMP's 0 for what it could not read
+        q["operating_income"] = q["operating_income"] or None
+        q["fcf"] = None if q["ocf"] is None else q["fcf"] or None
+        derive(q, None)
+    return out, basis
+
+
 def build_ttm(qi, qc, qb, years=()):
     """TTM figures from the latest interim income and cash-flow statements that add up to twelve months (four
     quarters or two half-years, see interim_span) and the balance sheet at their end; None when no such twelve months
@@ -478,13 +528,7 @@ def _twelve_months(qi, qc, qb, years):
     das = [depreciation(i, c) for i, c in zip(qi, qc)]  # quarter by quarter: one statement's may be 0
     inc_sum["depreciationAndAmortization"] = None if None in das else sum(das)
     t = extract(inc_sum, bs, dict(summed(qc), depreciationAndAmortization=None))
-    # a lender's net revenue quarter by quarter: FMP gives some quarters gross and others already net, and leaves
-    # the interest income of some at 0 (taken as gross like the others when there is interest expense to net)
-    forms = [lender_revenue(num(r, "revenue"), num(r, "interestIncome"), num(r, "interestExpense")) for r in qi]
-    if any(f == "gross" for _, f in forms):
-        forms = [(v, f) if f or num(r, "interestIncome") or not v or not (num(r, "interestExpense") or 0) > 0
-                 or v <= num(r, "interestExpense") else (v - num(r, "interestExpense"), "gross")
-                 for (v, f), r in zip(forms, qi)]
+    forms = interim_net_revenue(qi)
     if t["revenue"] and all(f for _, f in forms) and any(f == "gross" for _, f in forms):
         t["revenue_net"], t["revenue_form"] = sum(v for v, _ in forms), "gross"
     elif t["revenue_form"] == "gross":
@@ -550,6 +594,15 @@ def financial_earnings(years, ttm):
         y["interest_in_operating"] = True
         y["ebit"], y["ebitda"] = y["ebit_fmp"], y["ebitda_fmp"]
     derive_all(years, ttm)
+
+
+def net_revenue_only(periods, forms):
+    """to_net_revenue for periods outside the main tables (a lender's earlier fiscal years, its quarters): one whose
+    revenue is not in one of `forms` (lender_revenue) cannot be given on the main tables' basis, so it has none."""
+    for y in periods:
+        y["revenue_reported"] = y["revenue"]
+        y["revenue"] = y["revenue_net"] if y.get("revenue_form") in forms else None
+    derive_all(periods)
 
 
 def to_net_revenue(years, ttm):
@@ -672,13 +725,6 @@ def estimates_in(est, years, rate):
         return "price" if abs(m - math.log(rate)) < abs(m) else "statements"
     out = {g: currency(ls) if ls else None for g, ls in logs.items()}
     return {g: c or out["eps" if g == "amounts" else "amounts"] or "statements" for g, c in out.items()}
-
-
-def _iso(d):
-    try:
-        return dt.date.fromisoformat(str(d)[:10])
-    except ValueError:
-        return None
 
 
 def convert_estimates(est, rate, groups=("amounts", "eps")):
@@ -1386,14 +1432,21 @@ def analyze(args, page=False):
 
         def st(kind, period, limit, **kw):
             return client.statements(kind, sym, period, limit, reported=last_report(f_earn.result(), today), **kw)
-        f_inc = submit(st, "income-statement", "annual", args.years)
-        f_bs = submit(st, "balance-sheet-statement", "annual", args.years, optional=True)
-        f_cf = submit(st, "cash-flow-statement", "annual", args.years, optional=True)
-        # eight quarters: the four before a quarter whose cash flow statement FMP does not have yet (build_ttm)
+        # the main tables show the last `shown` fiscal years; the ones before them are for the long record alone
+        shown = max(args.years, 1)
+        asked = max(shown, RECORD_YEARS)
+        f_inc = submit(st, "income-statement", "annual", asked)
+        f_bs = submit(st, "balance-sheet-statement", "annual", asked, optional=True)
+        f_cf = submit(st, "cash-flow-statement", "annual", asked, optional=True)
+        # the TTM needs eight balance sheets at most: it goes back a quarter while a cash flow statement is missing
         f_q = None if args.no_ttm else (
-            submit(st, "income-statement", "quarter", 8, optional=True),
-            submit(st, "cash-flow-statement", "quarter", 8, optional=True),
+            submit(st, "income-statement", "quarter", INTERIMS, optional=True),
+            submit(st, "cash-flow-statement", "quarter", INTERIMS, optional=True),
             submit(st, "balance-sheet-statement", "quarter", 8, optional=True))
+        f_seg = [submit(st, f"revenue-{by}-segmentation", "annual", 5, optional=True)
+                 for by in ("product", "geographic")]
+        f_sec = submit(client.try_get, "sec-filings-search/symbol", symbol=sym, page=0, limit=500,
+                       **{"from": (today - dt.timedelta(days=FILINGS_DAYS)).isoformat(), "to": today.isoformat()})
         f_est = submit(fetch_estimates, client, sym)
         f_quote = submit(fetch_quote, client, sym)
         year_ago = (today - dt.timedelta(days=366)).isoformat()
@@ -1408,9 +1461,10 @@ def analyze(args, page=False):
                 market_reqs.update(M.macro_requests(client, today))
         f_market = {k: submit(fn, *a, **kw) for k, (fn, a, kw) in market_reqs.items()}
 
-        inc = f_inc.result()
-        if not inc:
+        inc_all = f_inc.result()
+        if not inc_all:
             raise SystemExit(f"No income statements returned for {sym}.")
+        inc = inc_all[-shown:]
         # price history starts just before the oldest fiscal year, so it waits for the income statements
         start = (dt.date.fromisoformat(str(inc[0].get("date"))[:10]) - dt.timedelta(days=10)).isoformat()
         f_px = submit(fetch_prices, client, sym, start, today.isoformat())
@@ -1423,18 +1477,21 @@ def analyze(args, page=False):
         def own_statements(s, period="annual", limit=2):
             return client.try_get("cash-flow-statement-as-reported", symbol=s, period=period, limit=limit)
         f_own = [submit(own_statements, sym, period, n) for period, n in
-                 (("annual", args.years), ("quarter", 8))[:1 if args.no_ttm else 2]] \
+                 (("annual", shown), ("quarter", 8))[:1 if args.no_ttm else 2]] \
             if may_hold_content(profile, inc) else []
         f_peers = [(s, [submit(fn, *a, **kw) for fn, a, kw in peer_requests(client, s)])
                    for s in f_peer_syms.result()]
 
-        cf, (qi, qc, qb) = f_cf.result(), [f.result() for f in f_q] if f_q else ([], [], [])
+        bs_all, cf_all = f_bs.result(), f_cf.result()
+        bs, cf = bs_all[-shown:], cf_all[-shown:]
+        qi, qc, qb = [f.result() for f in f_q] if f_q else ([], [], [])
+        older, (quarters, interim_basis) = build_years(inc_all[:-shown], bs_all, cf_all), interim_periods(qi, qc)
         if f_own:  # a media company: its content amortization apart from D&A, in the years and in the quarters
             own, own_q = ([f.result() or [] for f in f_own] + [[]])[:2]
-            share = content_share(inc, cf, own) or content_share(qi, qc, own_q)
+            share = content_share(inc, cf, own) or content_share(qi[-8:], qc, own_q)
             if share:
                 inc, qi = split_content(inc, cf, own, share), split_content(qi, qc, own_q, share)
-        years = build_years(inc, f_bs.result(), cf)
+        years = build_years(inc, bs, cf)
         ttm = build_ttm(qi, qc, qb, years)
         if not is_media(profile):
             borrow_depreciation(years, ttm)
@@ -1474,17 +1531,22 @@ def analyze(args, page=False):
             if isinstance(est, list):
                 basis = estimates_in(est, years, fx_rate)
                 est = convert_estimates(est, fx_rate, [g for g, c in basis.items() if c == "statements"])
-            convert_periods(years + [ttm], stmt_ccy, fx_rate, px_ccy)
+            convert_periods(older + years + quarters + [ttm], stmt_ccy, fx_rate, px_ccy)
             derive_all(years, ttm)
             series_val = fx_adjusted(series, fx_hist, fx_rate) if fx_hist else series
         else:
             fx_ok = False
 
     sector_kind = company_kind(profile, years[-1])
+    insurer = sector_kind == "financial" and "insurance" in (profile.get("industry") or "").lower()
     revenue_net = False
     if sector_kind == "financial":
         financial_earnings(years, ttm)
         ttm, revenue_net = to_net_revenue(years, ttm)
+        for periods, forms in ((older, ("gross",)), (quarters, ("gross", "net"))):
+            financial_earnings(periods, None)
+            if revenue_net:
+                net_revenue_only(periods, forms)
     captive = sym in CAPTIVE_FINANCE
     basis = ttm or years[-1]
 
@@ -1525,6 +1587,14 @@ def analyze(args, page=False):
     cg = {k: cagr(years[0][k], years[-1][k], n) for k in
           ("revenue", "gross_profit", "operating_income", "net_income", "eps", "fcf", "shares")}
 
+    # the record around the main tables (history.py), and revenue by business and by region (segments.py)
+    recent = H.quarters(quarters, interim_basis, older + years, earnings) if interim_basis else \
+        {"status": "skipped" if args.no_ttm else "irregular" if qi else "unavailable", "rows": []}
+    announced = [r for r in earnings or [] if isinstance(r, dict) and num(r, "epsActual", "revenueActual") is not None]
+    segments = S.splits(*(f.result() for f in f_seg),
+                        [r for r in inc_all if r.get("reportedCurrency") == inc_all[-1].get("reportedCurrency")],
+                        fx_rate if fx and fx_rate else 1.0, lender=sector_kind == "financial" and not insurer)
+
     analyst = analyst_view(est, years[-1], price if fx_ok else None, today.isoformat())
     # the date the price belongs to when there is no quote time: the last close of the past year
     year = [d for d, px in series if d >= (today - dt.timedelta(days=365)).isoformat() and px]
@@ -1534,12 +1604,15 @@ def analyze(args, page=False):
         "generated_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
         "method_version": F.METHOD_VERSION,
         "sector_kind": sector_kind, "captive_finance": captive,
-        "insurer": sector_kind == "financial" and "insurance" in (profile.get("industry") or "").lower(),
+        "insurer": insurer,
         "revenue_basis": "net_of_interest_expense" if revenue_net else "reported", "fx": fx,
         "cash_flow_awaited": awaited,
         "suspect_zeros": [{"period": y["label"], "field": k} for y in years + ([ttm] if ttm else [])
                           for k in y.get("suspect_zeros") or []],
         "years": years, "ttm": ttm, "basis": basis, "current": current, "cagr": cg,
+        "quarters": recent, "next_report": H.next_report(earnings, today, recent["rows"]),
+        "long_history": H.long_history(years, older), "segments": segments,
+        "filings": L.filing_links(f_sec.result(), last_report(announced, today), profile.get("cik")),
         "valuation_history": hist, "history_compare": hist_cmp,
         "piotroski": piotroski(years), "altman": altman(years[-1], mcap if fx_ok else None),
         "dcf": run_dcf(years, basis, current, args, cg["revenue"], sector_kind, rate, rate_src, captive=captive,

@@ -20,6 +20,8 @@ Scenarios:
   MDIA  a streaming company: FMP's D&A holds the amortization of its programmes, a one-time gain in the last fiscal
         year, analysts' EBITDA before the programmes' amortization
   LAGS  a company with quarterly statements whose newest quarter has no cash flow statement yet
+  SEGS  a company with eleven fiscal years, twelve quarters, what analysts expected of each report, revenue by business
+        and by region, and SEC filings
 
 Every company has an earnings calendar (the EPS it announced each quarter); QUAL also has FMP's list of peers and
 the companies of its industry.
@@ -288,6 +290,59 @@ def _lagging(c):
     return dict(c, quarters=q)
 
 
+# SEGS's revenue by business and by region in its last fiscal year, as shares of it, with the names as FMP gives them.
+# "Non-US" repeats the other regions. The year before, a tenth of the revenue was in Devices instead of Cloud.
+BUSINESSES = {"Cloud Services": 0.50, "Devices [Member]": 0.30, "Advertising And Other": 0.20}
+REGIONS = {"UNITED STATES": 0.55, "Non-US": 0.45, "Europe": 0.25, "Asia Pacific": 0.20}
+
+
+def _record(c):
+    """The company with the six fiscal years before its five (each a tenth smaller than the one after it), twelve
+    quarters up to March 31 after the last fiscal year, a report a month after each of them that was 4% above the
+    analysts' EPS and 1% above their revenue (Q4: 5% and 2% below), revenue by business and by region, and the SEC
+    filings of each report."""
+    sym, c = c["profile"]["symbol"], dict(c)
+    for key in ("inc", "bs", "cf"):
+        first = c[key][0]
+        c[key] = [{**{k: v * 1.1 ** -back if isinstance(v, float) and k != "weightedAverageShsOutDil" else v
+                      for k, v in first.items()},
+                   "fiscalYear": str(LAST_FY - 4 - back), "date": f"{LAST_FY - 4 - back}-12-31"}
+                  for back in range(6, 0, -1)] + c[key]
+    c["quarters"] = _interim(c["inc"], c["bs"], c["cf"], _quarter_ends(LAST_FY + 1, 3, 12))
+
+    calendar, filings, edgar = [], [], "https://www.sec.gov/Archives/edgar/data/99"
+    for r in c["quarters"]["income-statement"]:
+        end = dt.date.fromisoformat(r["date"])
+        day = end + dt.timedelta(days=30)
+        eps_x, revenue_x = (0.95, 0.98) if r["period"] == "Q4" else (1.04, 1.01)
+        calendar.append({"symbol": sym, "date": day.isoformat(), "epsActual": r["epsDiluted"],
+                         "epsEstimated": r["epsDiluted"] / eps_x, "revenueActual": r["revenue"],
+                         "revenueEstimated": r["revenue"] / revenue_x, "lastUpdated": TODAY.isoformat()})
+        form = "10-K" if r["period"] == "Q4" else "10-Q"
+        for later, kind, name in ((0, "8-K", "segs-ex991.htm"), (0, "4", "form4.xml"), (1, form, f"segs-{end}.htm")):
+            folder = f"{edgar}/{end:%Y%m%d}{later}{kind.replace('-', '')}"
+            filings.append({"symbol": sym, "cik": "0000000099", "formType": kind, "link": f"{folder}-index.htm",
+                            "filingDate": f"{day + dt.timedelta(days=later)} 00:00:00",
+                            "finalLink": f"{folder}/{name}"})
+    ahead = max(TODAY + dt.timedelta(days=40), end + dt.timedelta(days=100))    # too late to be a listed quarter's
+    calendar.append({"symbol": sym, "date": ahead.isoformat(), "epsActual": None,
+                     "epsEstimated": 1.23, "revenueActual": None, "revenueEstimated": 12.3e9,
+                     "lastUpdated": TODAY.isoformat()})
+    c["profile"] = dict(c["profile"], cik="0000000099")
+
+    def lists(shares):
+        rows = []
+        for r in c["inc"][-5:]:
+            moved = 0.0 if r is c["inc"][-1] or "Cloud Services" not in shares else 0.10
+            data = {k: r["revenue"] * (v - moved * (k == "Cloud Services") + moved * k.startswith("Devices"))
+                    for k, v in shares.items()}
+            rows.append({"symbol": sym, "fiscalYear": int(r["fiscalYear"]), "period": "FY", "reportedCurrency": None,
+                         "date": r["date"], "data": data})
+        return rows
+    return dict(c, earnings=calendar[::-1], filings=filings[::-1], segments={
+        "revenue-product-segmentation": lists(BUSINESSES), "revenue-geographic-segmentation": lists(REGIONS)})
+
+
 def _more_scenarios():
     g = [1.0, 1.08, 1.17, 1.26, 1.36]
     adrx = _in_currency(_company(
@@ -322,7 +377,13 @@ def _more_scenarios():
         debt=[10e9] * 5, sbc_pct=0.01, fcf_ratio=[1.0] * 5, interest=[0.3e9] * 5, eps_growth_est=[0.07, 0.07, 0.07],
         rev_growth_est=[0.05, 0.05, 0.05], multiple_now=22.0, multiple_mid=25.0, sector="Consumer Cyclical",
         industry="Apparel - Footwear & Accessories"))
-    return {"ADRX": adrx, "HALF": half, "LEND": lend, "MDIA": mdia, "LAGS": lags}
+    segs = _record(_company(
+        "SEGS", revenue=[30e9 * x for x in (1.0, 1.15, 1.30, 1.25, 1.45)], gm=[0.60, 0.61, 0.62, 0.61, 0.63],
+        om=[0.25, 0.26, 0.28, 0.25, 0.29], shares=[2.0e9, 1.98e9, 1.96e9, 1.94e9, 1.92e9], cash=[12e9] * 5,
+        debt=[8e9] * 5, sbc_pct=0.03, fcf_ratio=[1.0] * 5, interest=[0.3e9] * 5, eps_growth_est=[0.12, 0.11, 0.10],
+        rev_growth_est=[0.10, 0.09, 0.09], multiple_now=24.0, multiple_mid=27.0, sector="Technology",
+        industry="Software - Infrastructure"))
+    return {"ADRX": adrx, "HALF": half, "LEND": lend, "MDIA": mdia, "LAGS": lags, "SEGS": segs}
 
 
 def _fx_history():
@@ -359,7 +420,7 @@ def _earnings(sym, c):
     return rows[::-1]
 
 
-EARNINGS = {sym: _earnings(sym, c) for sym, c in SCENARIOS.items()}
+EARNINGS = {sym: c.get("earnings") or _earnings(sym, c) for sym, c in SCENARIOS.items()}
 
 # FMP's list of QUAL's peers, in alphabetical order as FMP gives it: a listing in Seoul and one in Shenzhen (no data
 # on the plan), another share class of QUAL and three US companies
@@ -454,6 +515,10 @@ def answer(endpoint, params):
         return list(reversed(rows[-int(params.get("limit", 5)):]))
     if endpoint == "cash-flow-statement-as-reported" and c and "as_reported" in c:
         return list(reversed(c["as_reported"][period][-int(params.get("limit", 5)):]))
+    if endpoint in ("revenue-product-segmentation", "revenue-geographic-segmentation") and c:
+        return list(reversed(c.get("segments", {}).get(endpoint, [])))   # FMP gives every year, whatever the limit
+    if endpoint == "sec-filings-search/symbol" and c:
+        return [r for r in c.get("filings", []) if params["from"] <= r["filingDate"][:10] <= params["to"]]
     if endpoint == "analyst-estimates" and c:
         return list(reversed(c["est"]))
     if endpoint == "earnings" and c:
