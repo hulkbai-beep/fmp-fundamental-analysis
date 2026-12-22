@@ -5,15 +5,16 @@ Minimal client for the Financial Modeling Prep (FMP) *stable* API.
 - Standard library only (no pip install needed); works on Windows, macOS and Linux.
 - Talks only to FMP's official API (https://financialmodelingprep.com/stable), with HTTPS
   certificate verification on.
-- The API key is read from the FMP_API_KEY environment variable. It never appears
-  in cache files or printed output.
+- The API key is read from the FMP_API_KEY environment variable, or without one from fmp_api_key.txt in
+  the skill's folder (a private copy only, never the repository). It never appears in cache files or
+  printed output.
 - Responses are cached on disk (fundamentals change quarterly, prices daily; the live quote for a minute). Once a
   company has reported, statements that do not hold the new period yet are asked for again after a few hours.
 - Endpoints that your plan does not include raise RestrictedEndpoint
   (or return None via try_get) instead of crashing an analysis.
 
 Settings (environment variables):
-  FMP_API_KEY       required: your FMP key.
+  FMP_API_KEY       your FMP key (required, unless fmp_api_key.txt holds it).
   FMP_MAX_PER_MIN   request rate cap shared by all threads (default 280).
   FMP_MAX_WORKERS   parallel requests analyze.py may run (default 6; 1 = one at a time).
   FMP_TIMEOUT       seconds to wait for each response (default 30).
@@ -46,6 +47,7 @@ from pathlib import Path
 BASE = "https://financialmodelingprep.com"   # FMP's official API, the only server the client talks to
 HOST = "financialmodelingprep.com"
 PREFIX = "stable"
+KEY_FILE = Path(__file__).resolve().parent.parent / "fmp_api_key.txt"
 ROUTE = "official FMP API"                   # describe()["route"]: data_quality.route of the fa-2.0 document
 DEFAULT_CACHE_DIR = Path(
     os.environ.get("FMP_CACHE_DIR") or (Path.home() / ".cache" / "fmp-fundamentals")
@@ -159,14 +161,27 @@ def period_missing(rows, period, reported):
         return False
 
 
+def find_key():
+    """FMP_API_KEY, or else the first word of fmp_api_key.txt in the skill's folder; "" without either. The file is for
+    a private copy of the skill in a place that has no environment variables, such as a chat on claude.ai."""
+    key = os.environ.get("FMP_API_KEY", "").strip()
+    if not key:
+        try:
+            key = (KEY_FILE.read_text(encoding="utf-8-sig").split() or [""])[0]
+        except (OSError, ValueError):   # no such file, or not a text file
+            pass
+    return key
+
+
 class FMPClient:
     def __init__(self, api_key=None, cache_dir=None, use_cache=True, refresh=False,
                  max_per_min=None, timeout=30):
-        self.api_key = (api_key or os.environ.get("FMP_API_KEY", "")).strip()
+        self.api_key = (api_key or "").strip() or find_key()
         if not self.api_key:
             raise InvalidKey(
                 "FMP_API_KEY is not set. Set it as an environment variable "
-                "(Windows: setx FMP_API_KEY \"your_key\", then open a new terminal)."
+                "(Windows: setx FMP_API_KEY \"your_key\", then open a new terminal). A private copy of the skill can "
+                f"hold the key in {KEY_FILE.name} in its folder instead."
             )
         self.cache_dir = Path(cache_dir) if cache_dir else DEFAULT_CACHE_DIR
         self.use_cache = use_cache

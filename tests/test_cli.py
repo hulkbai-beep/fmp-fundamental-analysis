@@ -32,6 +32,7 @@ sys.path.insert(0, str(ROOT / "ui"))
 import analyze as A  # noqa: E402
 import facts as F  # noqa: E402
 import fake_fmp  # noqa: E402
+import fmp_client  # noqa: E402
 from fmp_client import FMPClient, FMPError, InvalidKey, RestrictedEndpoint  # noqa: E402
 from test_facts import SAVED, text, validate, without_added  # noqa: E402
 
@@ -296,6 +297,26 @@ class Client(unittest.TestCase):
             self.assertEqual(client.profile("AAPL"), {"symbol": "AAPL"})
         self.assertEqual(seen, [("https://financialmodelingprep.com/stable/profile?symbol=AAPL", "test-key", {})])
         self.assertEqual((client.describe()["route"], err.getvalue()), ("official FMP API", ""))
+
+    def test_a_private_copy_can_bring_the_key_in_a_file(self):
+        """A chat on claude.ai has no environment variables. Where there is one, it wins."""
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ), \
+                mock.patch.object(fmp_client, "KEY_FILE", Path(tmp) / "fmp_api_key.txt"):
+            os.environ.pop("FMP_API_KEY", None)
+            for content in (None, b"", b"\r\n", b"\xff\xfek\x00"):    # none, empty, blank, not UTF-8
+                if content is not None:
+                    fmp_client.KEY_FILE.write_bytes(content)
+                with self.assertRaisesRegex(InvalidKey, "^FMP_API_KEY is not set"):
+                    FMPClient()
+            fmp_client.KEY_FILE.write_bytes(b"\xef\xbb\xbffile-key\r\n")   # as Notepad saves it
+            self.assertEqual(FMPClient().api_key, "file-key")
+            os.environ["FMP_API_KEY"] = "variable-key"
+            self.assertEqual(FMPClient().api_key, "variable-key")
+
+    @unittest.skipUnless((ROOT / ".gitignore").exists(), "an uploaded package has no .gitignore")
+    def test_the_repository_ignores_the_key_file(self):
+        self.assertIn(fmp_client.KEY_FILE.name, (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines())
+        self.assertEqual(fmp_client.KEY_FILE.parent, ROOT)
 
 
 class Converter(unittest.TestCase):

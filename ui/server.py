@@ -64,7 +64,7 @@ load_user_env()
 import analyze as A  # noqa: E402
 import factset as FS  # noqa: E402
 import price_range as PR  # noqa: E402
-from fmp_client import FMPClient, FMPError, InvalidKey  # noqa: E402
+from fmp_client import FMPClient, FMPError, InvalidKey, find_key  # noqa: E402
 from symbols import normalize_symbol  # noqa: E402
 
 _lock = threading.Lock()  # FMPClient rate limiting and cache are per-process; run one analysis at a time
@@ -179,7 +179,7 @@ def main():
     ap = argparse.ArgumentParser(description="Local UI for fmp-fundamental-analysis")
     ap.add_argument("--port", type=int, default=8765)
     a = ap.parse_args()
-    if not os.environ.get("FMP_API_KEY"):
+    if not find_key():
         print("Warning: FMP_API_KEY is not set; analyses will fail. See SKILL.md > Setup.", file=sys.stderr)
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     print(f"FMP fundamentals UI running at http://127.0.0.1:{a.port}  (Ctrl+C to stop)")

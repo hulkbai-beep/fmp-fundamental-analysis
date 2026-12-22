@@ -2,6 +2,8 @@ __pycache__/
 *.pyc
 *.json
 .env
+# the FMP key of a private copy of the skill (scripts/fmp_client.py): a key never goes into the repository
+fmp_api_key.txt
 !contracts/*.json
 !tests/data/*.json
 # a local copy of the FactSet tables (scripts/factset.py): FactSet data stays out of the repository
